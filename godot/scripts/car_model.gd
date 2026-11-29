@@ -16,6 +16,9 @@ extends Node3D
 # so the tyre sits in an opening, and a dark underbody closes the well.
 
 const _CAB_N := 58
+# A worker that never reports back (a bug in a builder) must not leave the
+# garage empty: after this long the model builds on the calling thread instead.
+const STUCK_SECONDS := 6.0
 
 const _BASE := {
 	"L": 4.10, "W": 1.78, "clr": 0.21, "belt": 0.94, "roof": 1.45,
@@ -103,8 +106,9 @@ var _cab_ts: PackedFloat32Array
 var _stripe_on := false
 var _stripe_root: Node3D
 # silhouette -> {"root", "paint", "roof", "stripe", "stripes"}. Building a car
-# takes tens of milliseconds, so a new colour on a known silhouette only
-# recolours the cached one; the race bakery asks for a dozen colours per body.
+# takes about a quarter of a second, so it runs on the worker pool (CarBuild)
+# and a new colour on a known silhouette only recolours the cached one; the
+# race bakery asks for a dozen colours per body.
 var _variants: Dictionary = {}
 var _paint_mat: StandardMaterial3D
 var _roof_mat: StandardMaterial3D
@@ -127,7 +131,7 @@ var _cargo_mat: StandardMaterial3D
 var _accent_mat: StandardMaterial3D
 
 
-func show_car(car: Dictionary) -> void:
+func show_car(car: Dictionary, non_blocking := false) -> bool:
 	var sil := str(car.get("silhouette", "sedan"))
 	if not SPECS.has(sil):
 		sil = "sedan"
@@ -138,12 +142,26 @@ func show_car(car: Dictionary) -> void:
 	var accent := Color(str(car.get("accent", "#d64a3a")))
 	var sig := "%s|%s|%s|%s|%s|%s" % [sil, paint.to_html(), str(stripe_on), stripe.to_html(), cargo.to_html(), accent.to_html()]
 	if sig == _sig and _root != null:
-		return
-	_sig = sig
+		return true
 	var v: Dictionary = _variants.get(sil, {})
+	if v.is_empty() and non_blocking:
+		# A silhouette is a quarter of a second of geometry: build it on the
+		# worker pool and let the caller keep the previous car on screen until
+		# it lands instead of stalling the frame.
+		CarBuild.set_interest(sil)
+		CarBuild.pump()
+		v = CarBuild.take(sil)
+		if v.is_empty():
+			CarBuild.request(get_script(), sil, paint, stripe_on, stripe)
+			if CarBuild.wait_seconds(sil) < STUCK_SECONDS:
+				return false
 	if v.is_empty():
 		v = _make_variant(sil, paint, stripe_on, stripe)
+	elif v["root"].get_parent() == null:
+		add_child(v["root"])
+	if not _variants.has(sil):
 		_variants[sil] = v
+	_sig = sig
 	if _root != null and _root != v["root"]:
 		_root.visible = false
 	_root = v["root"]
@@ -155,16 +173,33 @@ func show_car(car: Dictionary) -> void:
 		(v["cargo_paint"] as StandardMaterial3D).albedo_color = cargo
 	if v["accent"] != null:
 		(v["accent"] as StandardMaterial3D).albedo_color = accent
+	return true
 
 
-# Builds one silhouette from scratch and remembers the materials that carry the
-# paint: every other material is shared by all variants (and so by the shader
-# cache, which is what a phone struggles with).
-func _make_variant(sil: String, paint: Color, stripe_on: bool, stripe: Color) -> Dictionary:
+# Starts building a silhouette in the background unless this model already
+# holds it. The stage calls this for the cars the user can reach next.
+func request_build(car: Dictionary) -> void:
+	var sil := str(car.get("silhouette", "sedan"))
+	if not SPECS.has(sil) or _variants.has(sil):
+		return
+	CarBuild.request(get_script(), sil, Color(str(car.get("color", "#b32b26"))),
+		bool(car.get("stripe", false)), Color(str(car.get("stripe_color", "#f0ede4"))))
+
+
+# Builds one silhouette without touching the scene tree, so it can run on a
+# worker thread: the caller adopts the root with add_child() on the main thread.
+func build_detached(sil: String, paint: Color, stripe_on: bool, stripe: Color) -> Dictionary:
 	var root := Node3D.new()
 	root.name = "Car_" + sil
-	add_child(root)
-	_build(root, sil, paint, stripe_on, stripe)
+	for step: Callable in build_steps(sil, paint, stripe_on, stripe, root):
+		step.call()
+	return variant_data(root)
+
+
+# What a finished build hands to the model that adopts it. Only the paint,
+# stripe, cargo and accent materials are per variant; every other one is shared
+# by all variants, so a recolour never recompiles a shader.
+func variant_data(root: Node3D) -> Dictionary:
 	return {
 		"root": root,
 		"paint": _paint_mat,
@@ -174,6 +209,15 @@ func _make_variant(sil: String, paint: Color, stripe_on: bool, stripe: Color) ->
 		"cargo_paint": _cargo_mat,
 		"accent": _accent_mat,
 	}
+
+
+# Builds one silhouette from scratch and remembers the materials that carry the
+# paint: every other material is shared by all variants (and so by the shader
+# cache, which is what a phone struggles with).
+func _make_variant(sil: String, paint: Color, stripe_on: bool, stripe: Color) -> Dictionary:
+	var v := build_detached(sil, paint, stripe_on, stripe)
+	add_child(v["root"])
+	return v
 
 
 func _finish(v: Dictionary, paint: Color, stripe: Color, stripe_on: bool) -> void:
@@ -237,7 +281,20 @@ func _metal(c: Color, rough: float, metal: float) -> StandardMaterial3D:
 
 # --- build ------------------------------------------------------------------
 
+# The build as separate steps: the worker pool runs them one at a time and can
+# stop between them when the game is shutting down.
+func build_steps(sil: String, paint: Color, stripe_on: bool, stripe: Color,
+		root: Node3D) -> Array:
+	_prepare(sil, paint, stripe_on, stripe)
+	return _steps(root)
+
+
 func _build(root: Node3D, sil: String, paint: Color, stripe_on: bool, stripe: Color) -> void:
+	for step: Callable in build_steps(sil, paint, stripe_on, stripe, root):
+		step.call()
+
+
+func _prepare(sil: String, paint: Color, stripe_on: bool, stripe: Color) -> void:
 	_sil = sil if SPECS.has(sil) else "sedan"
 	_spec = (_BASE as Dictionary).duplicate()
 	var ov: Dictionary = SPECS.get(_sil, {})
@@ -288,22 +345,25 @@ func _build(root: Node3D, sil: String, paint: Color, stripe_on: bool, stripe: Co
 	_cargo_mat = null
 	_accent_mat = null
 
+
+func _steps(root: Node3D) -> Array:
 	_make_keys()
 	_cab_ts = _make_cab_ts()
 	if _sil in ["truck", "bus"]:
-		preload("res://scripts/traffic_model.gd").build(self, root, _sil)
-		return
+		return [func() -> void: preload("res://scripts/traffic_model.gd").build(self, root, _sil)]
 	_body_ts = _make_body_ts()
-	_build_body(root)
-	_build_underbody(root)
-	_build_valances(root)
-	_build_cabin(root)
-	_build_glass(root)
-	_build_seams(root)
-	_build_stripes(root)
-	_build_wheels(root)
-	_build_hardware(root)
-	_build_lights(root)
+	return [
+		func() -> void: _build_body(root),
+		func() -> void: _build_underbody(root),
+		func() -> void: _build_valances(root),
+		func() -> void: _build_cabin(root),
+		func() -> void: _build_glass(root),
+		func() -> void: _build_seams(root),
+		func() -> void: _build_stripes(root),
+		func() -> void: _build_wheels(root),
+		func() -> void: _build_hardware(root),
+		func() -> void: _build_lights(root),
+	]
 
 
 func _make_keys() -> void:
@@ -1101,6 +1161,13 @@ func _cab_pt(u: float, w: float) -> Vector3:
 # of points along a handful of rows, and recomputing the body profile per point
 # was most of the model build time.
 func _cab_pt_s(s: Dictionary, u: float, w: float) -> Vector3:
+	return _cab_pt_f(_cab_frame(s, u), w)
+
+
+# Section metrics hoisted out of the hot loop: the loft lengths and the body
+# profile are constant along one row, so a panel computes them once per row
+# instead of once per point.
+func _cab_frame(s: Dictionary, u: float) -> Dictionary:
 	var y0: float = s.y0
 	var y1: float = s.y1
 	var hwb: float = s.hwb
@@ -1111,26 +1178,37 @@ func _cab_pt_s(s: Dictionary, u: float, w: float) -> Vector3:
 	var l_side := sqrt((hwt - hwb) * (hwt - hwb) + side_h * side_h)
 	var l_arc := rt * PI * 0.5
 	var l_flat := maxf(0.001, hwt - rt)
-	var total := l_side + l_arc + l_flat
-	var d := (1.0 - clampf(absf(w), 0.0, 1.0)) * total
+	return {
+		"hwb": hwb, "hwt": hwt, "y0": y0, "y1": y1, "rb": rb, "rt": rt,
+		"l_side": l_side, "l_arc": l_arc, "l_flat": l_flat,
+		"total": l_side + l_arc + l_flat, "z": _zw(lerpf(_cab0, _cab1, u)),
+	}
+
+
+func _cab_pt_f(fr: Dictionary, w: float) -> Vector3:
+	var l_side: float = fr.l_side
+	var l_arc: float = fr.l_arc
+	var rt: float = fr.rt
+	var hwt: float = fr.hwt
+	var d := (1.0 - clampf(absf(w), 0.0, 1.0)) * float(fr.total)
 	var px := 0.0
 	var py := 0.0
 	if d <= l_side:
 		var k := d / l_side
-		px = lerpf(hwb, hwt, k)
-		py = lerpf(y0 + rb, y1 - rt, k)
+		px = lerpf(float(fr.hwb), hwt, k)
+		py = lerpf(float(fr.y0) + float(fr.rb), float(fr.y1) - rt, k)
 	elif d <= l_side + l_arc:
 		var k2 := (d - l_side) / maxf(0.0001, l_arc)
 		var a := k2 * PI * 0.5
 		px = hwt - rt + cos(a) * rt
-		py = y1 - rt + sin(a) * rt
+		py = float(fr.y1) - rt + sin(a) * rt
 	else:
-		var k3 := (d - l_side - l_arc) / l_flat
+		var k3 := (d - l_side - l_arc) / float(fr.l_flat)
 		px = lerpf(hwt - rt, 0.0, k3)
-		py = y1
+		py = float(fr.y1)
 	if w < 0.0:
 		px = -px
-	return Vector3(px, py, _zw(lerpf(_cab0, _cab1, u)))
+	return Vector3(px, py, float(fr.z))
 
 
 # Y of the roof surface at a lateral position.
@@ -1301,6 +1379,9 @@ func _window_panel(root: Node3D, u0: float, u1: float, f: Callable,
 		var s := _cab_sec(uc)
 		var sd := _cab_sec(ua)
 		var su := _cab_sec(ub)
+		var fr := _cab_frame(s, uc)
+		var fr_u := _cab_frame(su, ub)
+		var fr_d := _cab_frame(sd, ua)
 		var centre := Vector3(0.0, (float(s.y0) + float(s.y1)) * 0.5,
 			_zw(lerpf(_cab0, _cab1, uc)))
 		var row := PackedVector3Array()
@@ -1308,9 +1389,9 @@ func _window_panel(root: Node3D, u0: float, u1: float, f: Callable,
 		var crow := PackedColorArray()
 		for j in range(nw):
 			var w := lerpf(ww.x, ww.y, float(j) / float(nw - 1))
-			var p := _cab_pt_s(s, uc, w)
-			var tu := _cab_pt_s(su, ub, w) - _cab_pt_s(sd, ua, w)
-			var tw := _cab_pt_s(s, uc, minf(1.0, w + dw)) - _cab_pt_s(s, uc, maxf(-1.0, w - dw))
+			var p := _cab_pt_f(fr, w)
+			var tu := _cab_pt_f(fr_u, w) - _cab_pt_f(fr_d, w)
+			var tw := _cab_pt_f(fr, minf(1.0, w + dw)) - _cab_pt_f(fr, maxf(-1.0, w - dw))
 			var n := tw.cross(tu)
 			if n.length() < 0.00001:
 				n = Vector3.UP

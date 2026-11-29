@@ -19,6 +19,7 @@ boot_splash/fullsize=false
 
 Sfx="*res://scripts/sfx.gd"
 AdsService="*res://scripts/ads_service.gd"
+CarBuildPool="*res://scripts/car_build_pool.gd"
 
 [display]
 

@@ -2664,6 +2664,13 @@ func _update_garage() -> void:
 		return
 	var car := Cars.get_car(garage_index)
 	g_stage.car = car
+	# The cars either side are one tap away: build them off the main thread
+	# while the card is read, so the next tap shows the model at once.
+	var garage_total := Cars.LIST.size()
+	g_stage.prefetch([
+		Cars.get_car(posmod(garage_index + 1, garage_total)),
+		Cars.get_car(posmod(garage_index - 1, garage_total)),
+	])
 	g_name.text = str(car.name)
 	g_sub.text = str(car.sub)
 	g_counter.text = "%02d / %02d" % [garage_index + 1, Cars.LIST.size()]

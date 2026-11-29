@@ -21,6 +21,7 @@ var car: Dictionary = {}:
 		if car == value:
 			return
 		car = value
+		_wanted = value
 		if is_visible_in_tree():
 			_sync_car()
 
@@ -30,6 +31,10 @@ var _model: Node3D
 var _bounds: AABB
 var _camera_distance := 1.0
 var _shown_car: Dictionary = {}
+# The car the stage should be showing. A silhouette that is still building on
+# the worker pool leaves _shown_car pointing at the previous one.
+var _wanted: Dictionary = {}
+var _pending := false
 var _angles := FRONT
 var _orbit: Tween
 var _drag_id := NO_DRAG
@@ -132,10 +137,17 @@ func _add_light(rotation_deg: Vector3, tint: Color, energy: float) -> void:
 
 
 func _sync_car() -> void:
-	if _model == null or car.is_empty() or car == _shown_car:
+	if _model == null or _wanted.is_empty() or _wanted == _shown_car:
 		return
-	_shown_car = car
-	_model.show_car(car)
+	if not _model.show_car(_wanted, true):
+		# Still building on the worker pool: keep the car that is already on the
+		# turntable and look again next frame, so the tap never stalls.
+		if not _pending:
+			_pending = true
+			set_process(true)
+		return
+	_pending = false
+	_shown_car = _wanted
 	_bounds = _model.bounds()
 	# Fit the turntable once from the horizontal footprint. Both the projection
 	# and the canvas scale stay fixed throughout the orbit.
@@ -145,6 +157,15 @@ func _sync_car() -> void:
 	_angles = FRONT
 	_target_yaw = FRONT.x
 	_frame_camera()
+
+
+# Builds silhouettes the user can reach with one tap while the current car is
+# on screen. Costs no frame time: the work happens on the worker pool.
+func prefetch(cars: Array) -> void:
+	if _model == null:
+		return
+	for car_data: Dictionary in cars:
+		_model.request_build(car_data)
 
 
 func set_view(angles: Vector2) -> void:
@@ -234,6 +255,11 @@ func _drag(id: int, pos: Vector2) -> void:
 
 
 func _process(delta: float) -> void:
+	if _pending:
+		# A build is in flight: ask again next frame and leave the turntable
+		# motion alone until the car lands.
+		_sync_car()
+		return
 	if absf(_angles.x - _target_yaw) > 0.02:
 		_set_angles(Vector2(lerpf(_angles.x, _target_yaw, 1.0 - exp(-delta * 26.0)), FRONT.y))
 	if _drag_id != NO_DRAG:
