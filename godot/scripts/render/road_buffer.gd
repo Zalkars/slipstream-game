@@ -80,10 +80,10 @@ func dot(p: Vector2, r: float, col: Color, scroll: float) -> void:
 
 # A textured ribbon segment (tread pattern): quad from a to b, width w, the
 # texture's V coordinate runs along the road so the pattern stays continuous.
-func ribbon(a: Vector2, b: Vector2, w: float, col: Color, tex: Texture2D, scroll: float) -> void:
+func ribbon(a: Vector2, b: Vector2, w: float, col: Color, tex: Texture2D, scroll: float, end_col := Color(-1, -1, -1, -1)) -> void:
 	if _strokes.size() > 900:
 		return
-	_strokes.append([2, Vector2(a.x, a.y - scroll), Vector2(b.x, b.y - scroll), w, col, tex])
+	_strokes.append([2, Vector2(a.x, a.y - scroll), Vector2(b.x, b.y - scroll), w, col, tex, end_col if end_col.a >= 0.0 else col])
 	_pending_min = minf(_pending_min, minf(a.y, b.y) - scroll - w)
 
 
@@ -125,6 +125,8 @@ func update(scroll: float) -> void:
 func clear_all() -> void:
 	_full_clear = true
 	_strokes.clear()
+	_min_v = INF
+	_pending_min = INF
 
 
 # Shows the buffer: the visible screen rows map to at most two ring segments.
@@ -203,6 +205,6 @@ func _paint_strokes(ci: CanvasItem) -> void:
 					var v0 := float(p.y) / 24.0
 					var v1 := float(Vector2(s[2]).y) / 24.0
 					ci.draw_polygon(PackedVector2Array([a2 - n, a2 + n, b2 + n, b2 - n]),
-						PackedColorArray([s[4], s[4], s[4], s[4]]),
+						PackedColorArray([s[4], s[4], s[6], s[6]]),
 						PackedVector2Array([Vector2(0, v0), Vector2(1, v0), Vector2(1, v1), Vector2(0, v1)]), tex)
 	_strokes.clear()

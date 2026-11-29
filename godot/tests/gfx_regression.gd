@@ -158,6 +158,23 @@ func check_followup_render() -> void:
 				edge += 1
 	check(total > 100, "Storm produces screen drops")
 	check(float(edge) / maxf(1.0, float(total)) > 0.6, "Drops gather near the screen edges: %d/%d" % [edge, total])
+	game.lightning_next = 0.0
+	game._update_weather(0.05)
+	var bolt := game.lightning_bolt
+	check(game.lightning == 1.0 and game.lightning_scroll == game.scroll and bolt.size() >= 2,
+		"A strike starts at full brightness and records its road position")
+	if not bolt.is_empty():
+		var ground := bolt[-1]
+		check(ground.x < game.road_x or ground.x > game.road_x + game.road_w, "The strike lands off the carriageway")
+		for branch in game.lightning_branches:
+			check(bolt.has(branch[0]) and branch[-1].y < ground.y, "Forks start on the main bolt and end above the ground strike")
+	game._update_weather(0.09)
+	check(game.lightning < 0.1, "The first stroke fades quickly")
+	game._update_weather(0.025)
+	check(game.lightning > 0.25 and game.lightning < 0.4 and game.lightning_bolt == bolt,
+		"The softer return stroke reuses the same bolt")
+	game._update_weather(0.15)
+	check(game.lightning == 0.0, "The bolt fades completely")
 	# Headlights: every traffic car on screen (and just above it) has a beam,
 	# whether it got a PointLight2D or the matching fallback.
 	game._snap_challenge_weather(0.70, Game.WEATHER_CLEAR)
@@ -176,6 +193,19 @@ func check_followup_render() -> void:
 		and ground_lamp.texture == player_lamp.texture and ground_lamp.position == player_lamp.position
 		and ground_lamp.energy == player_lamp.energy,
 		"The matching beam still projects the shadow once on the asphalt")
+	var player_request: Dictionary = lighting._requests[lighting._order[0]]
+	var player_heads: Array = lighting._lp.head.duplicate()
+	var player_sprite := game._race_sprite(game._player_art)
+	var anchors := {"head": player_heads}
+	CarLamps.points(CarLamps.anchors(game._player_art, player_sprite, true), Vector2(game.player_x, game.player_y),
+		CarLamps.draw_box(player_sprite, game.car_w, game.car_h), game.player_tilt, anchors)
+	check((Vector2(player_request.pos) - Vector2(player_request.lamp_offset)).is_equal_approx(anchors.head[0])
+		and (Vector2(player_request.pos) + Vector2(player_request.lamp_offset)).is_equal_approx(anchors.head[1]),
+		"Each fog beam originates at its measured headlight lens")
+	var beam: Image = player_lamp.texture.get_image()
+	var lens_x := roundi(63.5 * (1.0 - float(player_request.spread)))
+	check(beam.get_pixel(lens_x, 243).r > beam.get_pixel(64, 243).r * 2.0,
+		"Road light starts in two separate beams without a centre fill")
 	for c in game.cars:
 		var found := false
 		for ri in range(game.lighting_fx._req_count):
@@ -183,6 +213,18 @@ func check_followup_render() -> void:
 			if int(r.kind) == 0 and absf(float(r.pos.x) - float(c.x)) < 4.0 and absf(float(r.pos.y) - (float(c.y) - game.car_h * 0.5)) < game.car_h * 0.2:
 				found = true
 		check(found, "Traffic car at y=%.0f must have its headlight beam" % float(c.y))
+	game.cars.clear()
+	lighting.frame(1.0 / 60.0)
+	var distant_lamp := false
+	for i in range(lighting.count):
+		var source: Dictionary = lighting.sources[i]
+		if int(source.kind) == Lighting.STREET and float(source.pos.y) < game.player_y - 450.0 and float(source.pos.y) >= 0.0:
+			distant_lamp = distant_lamp or float(source.energy) > 0.0
+	check(distant_lamp, "Intact street lights ahead of the player already emit light")
+	for light in lighting._lights:
+		if light.enabled and light.texture == lighting._overhead_tex:
+			check((light.range_item_cull_mask & RenderStack.MASK_ROAD) == 0,
+				"The pooled street light never replaces its persistent road lighting")
 	game._snap_challenge_weather(0.15, Game.WEATHER_CLEAR)
 	game.lighting_fx.frame(1.0 / 60.0)
 	check(not ground_lamp.enabled, "Pooled headlight shadows turn off after sunrise")

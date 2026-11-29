@@ -26,6 +26,7 @@ func run() -> void:
 	check_acceleration_recovery(game)
 	check_full_nitro(game)
 	check_determinism(game)
+	check_race_frame_rates(game)
 	check_legacy_physics(game)
 	check_weather_schedule(game)
 	check_render_keeps_run_rng(game)
@@ -176,6 +177,23 @@ func check_determinism(game: Game) -> void:
 	check(float(a.wet) > 0.3, "Storm run must be wet")
 
 
+func check_race_frame_rates(game: Game) -> void:
+	var reference := {}
+	for fps in [30, 60, 120, 144]:
+		game.challenge_config = {"type": "duel", "seed": 777, "car_index": 0, "tod": 0.15, "weather": Game.WEATHER_CLEAR}
+		game.start_run()
+		for frame in range(fps * 9):
+			if frame % (fps * 2) == 0:
+				var second := floori(float(frame) / float(fps))
+				game.move_lane(1 if second % 4 == 0 else -1)
+			game._advance_simulation(1.0 / fps)
+		var result := {"score": game.score, "distance": game.distance, "crashed": game.crashed,
+			"trace": game.ghost_rec.duplicate(true), "rng": game.run_rng.state}
+		if reference.is_empty():
+			reference = result
+		check(result == reference, "Same race inputs must reproduce the score and ghost at %d FPS" % fps)
+
+
 func check_legacy_physics(game: Game) -> void:
 	game.challenge_config = {"type": "duel", "seed": 7, "car_index": 0, "tod": 0.2, "weather": 3, "physics": 1, "samples": [], "end_scroll": 0.0}
 	game.start_run()
@@ -192,6 +210,10 @@ func check_legacy_physics(game: Game) -> void:
 	game._next_weather()
 	check(game.weather_state == next and game.weather_timer == duration and game.run_rng.state == expected.state,
 		"SLIP2 duels preserve the old weather sequence and RNG draws")
+	game.challenge_config["physics"] = 5
+	game.start_run()
+	game._advance_simulation(0.01)
+	check(is_equal_approx(game.t, 0.01), "SLIP5 duels retain frame-driven physics")
 	game.challenge_config = {}
 	game.start_run()
 	check(game.physics_version == Game.PHYSICS_VERSION, "Normal runs use the current physics")

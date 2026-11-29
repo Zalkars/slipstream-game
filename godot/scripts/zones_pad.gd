@@ -11,7 +11,7 @@ signal brake_changed(on: bool)
 
 # Wait briefly before committing a held direction. A released tap commits
 # immediately, and a second direction starts braking on contact.
-const CHORD_WINDOW := 0.08
+const CHORD_WINDOW := 0.040
 const NO_CONTACT := -999
 
 var font_bold: Font
@@ -39,6 +39,8 @@ var _anim_brake := 0.0
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	custom_minimum_size = Vector2(720, 260)
+	# A held turn that clears the chord window can steer on this simulation frame.
+	process_priority = -1
 	set_process(true)
 
 

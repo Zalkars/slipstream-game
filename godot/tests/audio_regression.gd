@@ -26,6 +26,7 @@ func run() -> void:
 	check_assets()
 	check_engine_specs()
 	check_brake_squeal()
+	check_paused_loop_resume()
 	check_slingshot_envelope()
 	await check_driven_race()
 	check_volume_settings()
@@ -35,7 +36,7 @@ func run() -> void:
 
 
 func check_buses() -> void:
-	for pair in [["SFX", "Master"], ["Music", "Master"], ["Engine", "SFX"], ["World", "SFX"],
+	for pair in [["SFX", "Master"], ["Music", "Master"], ["Engine", "SFX"], ["Tyres", "SFX"], ["World", "SFX"],
 			["Ambient", "SFX"], ["UI", "SFX"]]:
 		var idx := AudioServer.get_bus_index(pair[0])
 		check(idx >= 0, "bus missing: " + pair[0])
@@ -139,7 +140,7 @@ func check_brake_squeal() -> void:
 	var hard: Array = _brake_run(ea, 5.5, 0.0)
 	check(hard[0] > 0.75, "a normal hard stop must squeal strongly (level %.2f)" % hard[0])
 	check(hard[1] > -9.0, "dry squeal must be clearly audible (peak %.1f dB)" % hard[1])
-	check(hard[3] >= 0.35, "squeal must last through the stop (%.2fs)" % hard[3])
+	check(hard[3] >= 0.10 and hard[3] <= 0.45, "hard braking chirps briefly, then tyres roll (%.2fs)" % hard[3])
 	var light: Array = _brake_run(ea, 1.2, 0.0)
 	check(light[0] < hard[0] - 0.2, "lighter braking must squeal less (%.2f vs %.2f)" % [light[0], hard[0]])
 	var none: Array = _brake_run(ea, 0.0, 0.0)
@@ -264,6 +265,20 @@ func check_volume_settings() -> void:
 	check(AudioServer.is_bus_mute(mus), "music switch mutes Music")
 	Sfx.set_sfx_volume(0.9)
 	Sfx.set_music_volume(0.75)
+
+
+func check_paused_loop_resume() -> void:
+	var ea = Sfx.engine_audio
+	ea.set_car("sedan")
+	ea.start()
+	ea._master_db = 0.0 # settled race mix; start() deliberately fades in at -18 dB
+	ea._squeal.stop()
+	ea._squeal.stream_paused = true
+	ea._vol(ea._squeal, -3.0, 1.0 / 60.0, 60.0)
+	check(not ea._squeal.stream_paused and ea._squeal.playing,
+		"An audible tyre loop resumes even when a paused driver reported playing=false")
+	check(ea._squeal.volume_db > -10.0, "A brief tyre event is not swallowed by a fade from -80 dB")
+	ea.stop()
 
 
 func _traffic(game: Game, y_off: float, kind: int, lane_i: int) -> Dictionary:

@@ -33,6 +33,7 @@ uniform float bank_bottom = 1.0;
 uniform int light_count = 0;
 uniform vec4 l_pos[8];   // xy position, z rotation, w size
 uniform vec4 l_col[8];   // rgb colour * energy, a kind (0 cone, 1 point)
+uniform vec2 l_lamp[8];  // half-vector between the two headlight lenses
 
 float fbm(vec2 p) {
 	float a = 0.0;
@@ -47,6 +48,15 @@ float fbm(vec2 p) {
 		p = p * 2.03 + vec2(0.17, 0.31);
 	}
 	return a / max(tot, 0.001);
+}
+
+float headlight_scatter(vec2 from_lens, vec2 side, vec2 forward, float reach) {
+	float along = dot(from_lens, forward);
+	float ahead = max(along, 0.0);
+	float width = 5.0 + ahead * 0.14;
+	float edge = dot(from_lens, side) / width;
+	float shape = exp(-2.2 * edge * edge - ahead / (reach * 0.45));
+	return shape * smoothstep(0.0, 20.0, along) * (1.0 - smoothstep(reach * 0.55, reach, along));
 }
 
 void fragment() {
@@ -73,14 +83,11 @@ void fragment() {
 		vec2 dv = px - lp.xy;
 		float s = 0.0;
 		if (lc.a < 0.5) {
-			// Headlight cone pointing up (rotated): a visible beam in the fog.
-			float c = cos(-lp.z);
-			float sn = sin(-lp.z);
-			vec2 loc = vec2(dv.x * c - dv.y * sn, dv.x * sn + dv.y * c);
-			float along = -loc.y;
-			float width = 18.0 + along * 0.32;
-			s = exp(-pow(loc.x / width, 2.0) * 1.6) * exp(-max(along, 0.0) / (lp.w * 0.75)) * smoothstep(-20.0, 30.0, along);
-			s += exp(-dot(dv, dv) / (60.0 * 60.0)) * 0.6;
+			vec2 side = vec2(cos(lp.z), sin(lp.z));
+			vec2 forward = vec2(side.y, -side.x);
+			float left = headlight_scatter(dv + l_lamp[i], side, forward, lp.w);
+			float right = headlight_scatter(dv - l_lamp[i], side, forward, lp.w);
+			s = (left + right - left * right) * 0.70;
 		} else {
 			// Lamp halo / glow dome.
 			float r = length(dv) / max(lp.w * 0.55, 1.0);
@@ -106,6 +113,7 @@ var _scale := 0.5
 var _time := 0.0
 var _pos := PackedVector4Array()
 var _col := PackedVector4Array()
+var _lamp := PackedVector2Array()
 
 static var _noise_tex: ImageTexture
 
@@ -143,6 +151,17 @@ func setup(p_game, p_stack) -> void:
 	stack.overlay.move_child(view, 0)
 	_pos.resize(8)
 	_col.resize(8)
+	_lamp.resize(8)
+
+
+func _exit_tree() -> void:
+	if vp != null:
+		vp.queue_free()
+	if view != null:
+		view.queue_free()
+	if mat != null:
+		mat = null
+
 
 
 func apply_params(p: Dictionary) -> void:
@@ -257,9 +276,11 @@ func frame(dt: float) -> void:
 				continue
 			_pos[n] = Vector4(p.x, p.y, float(r.rot), float(r.size))
 			_col[n] = Vector4(c.r * e, c.g * e, c.b * e, float(r.kind))
+			_lamp[n] = r.lamp_offset
 			n += 1
 	mat.set_shader_parameter("light_count", n)
 	mat.set_shader_parameter("l_pos", _pos)
 	mat.set_shader_parameter("l_col", _col)
+	mat.set_shader_parameter("l_lamp", _lamp)
 	view.position = Vector2.ZERO
 

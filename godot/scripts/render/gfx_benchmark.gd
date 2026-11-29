@@ -32,9 +32,11 @@ func start(p_game) -> void:
 	_saved = {
 		"tod": game.time_of_day, "weather": game.weather_state, "timer": game.weather_timer,
 		"rain": game.rain_amount, "fog": game.fog_amount, "cloud": game.cloud_amount,
-		"storm": game.storm_amount, "wet": game.wetness, "level": game.gfx_level,
+		"storm": game.storm_amount, "wet": game.wetness, "wind": game.wind,
+		"lightning": game.lightning, "lightning_next": game.lightning_next,
+		"lightning_age": game._lightning_age, "thunder_wait": game._thunder_wait,
+		"thunder_delay": game._thunder_delay, "level": game.gfx_level,
 	}
-	game.time_of_day = 0.70
 	game._snap_challenge_weather(0.70, game.WEATHER_RAIN)
 	game.set_graphics(GfxPresets.HIGH, game.gfx_target_fps)
 	_max_fps = Engine.max_fps
@@ -43,15 +45,31 @@ func start(p_game) -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 
 
-# A race started during the test: give the frame cap and vsync back and stop
-# without a result (start_run resets the scene the test had changed).
 func cancel() -> void:
 	if game != null:
-		Engine.max_fps = _max_fps
-		DisplayServer.window_set_vsync_mode(_vsync)
-		game.set_graphics(int(_saved.get("level", game.gfx_level)), game.gfx_target_fps)
+		_restore()
 	game = null
 	queue_free()
+
+
+func _restore() -> void:
+	Engine.max_fps = _max_fps
+	DisplayServer.window_set_vsync_mode(_vsync)
+	game.time_of_day = float(_saved.tod)
+	game.weather_state = int(_saved.weather)
+	game.weather_timer = float(_saved.timer)
+	game.rain_amount = float(_saved.rain)
+	game.fog_amount = float(_saved.fog)
+	game.cloud_amount = float(_saved.cloud)
+	game.storm_amount = float(_saved.storm)
+	game.wetness = float(_saved.wet)
+	game.wind = float(_saved.wind)
+	game.lightning = float(_saved.lightning)
+	game.lightning_next = float(_saved.lightning_next)
+	game._lightning_age = float(_saved.lightning_age)
+	game._thunder_wait = float(_saved.thunder_wait)
+	game._thunder_delay = float(_saved.thunder_delay)
+	game.set_graphics(int(_saved.level), game.gfx_target_fps)
 
 
 static func median_ms(deltas: PackedFloat32Array) -> float:
@@ -93,17 +111,7 @@ func _process(delta: float) -> void:
 		return
 	last_result = resolve(_deltas, DisplayServer.screen_get_refresh_rate(), RenderingServer.get_video_adapter_name())
 	var level := int(last_result.level)
-	Engine.max_fps = _max_fps
-	DisplayServer.window_set_vsync_mode(_vsync)
-	game.time_of_day = float(_saved.tod)
-	game.weather_state = int(_saved.weather)
-	game.weather_timer = float(_saved.timer)
-	game.rain_amount = float(_saved.rain)
-	game.fog_amount = float(_saved.fog)
-	game.cloud_amount = float(_saved.cloud)
-	game.storm_amount = float(_saved.storm)
-	game.wetness = float(_saved.wet)
-	game.set_graphics(level, game.gfx_target_fps)
+	_restore()
 	print("[gfx] auto benchmark: median %.2f ms over %d frames, vsync-bound %s, GPU \"%s\" tier %d -> %s" % [
 		float(last_result.ms), _deltas.size(), str(last_result.vsync_bound), RenderingServer.get_video_adapter_name(),
 		int(last_result.tier), GfxPresets.level_name(level)])

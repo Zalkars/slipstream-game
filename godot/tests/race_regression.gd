@@ -57,8 +57,8 @@ func run() -> void:
 	touch(zones, 0, false, Vector2(680, 40))
 	check(not game.braking and turns == 4 and game.lane == lane_before, "Brake release must not steer")
 	touch(zones, 0, true, Vector2(680, 40))
-	zones._process(ZonesPad.CHORD_WINDOW + 0.01)
-	check(turns == 5 and game.lane == lane_before + 1, "A single held direction still steers")
+	zones._process(0.041)
+	check(turns == 5 and game.lane == lane_before + 1, "A single held direction steers within 41 ms of processed time")
 	touch(zones, 0, false, Vector2(680, 40))
 
 	var button := NitroButton.new()
@@ -133,6 +133,7 @@ func run() -> void:
 	check(flat.race_art._pages.is_empty(), "Starting in 2D must not load atlases")
 	flat.free()
 	await check_controls_and_tutorial(game, zones, button)
+	check_double_steering(game, zones)
 	check_menu_controls()
 	check_pass_audio_routing()
 	print("[regression] multitouch, pause, tutorial, 8000 traffic spawns, catalogue, atlas release/reload: ", "PASS" if failures == 0 else "FAIL (%d)" % failures)
@@ -241,6 +242,41 @@ func swipe_drag(game: Game, id: int, pos: Vector2) -> void:
 	game._unhandled_input(event)
 
 
+func check_double_steering(game: Game, zones: ZonesPad) -> void:
+	for use_swipes in [false, true]:
+		game.start_run()
+		game.control_mode = "swipe" if use_swipes else "zones"
+		zones.reset()
+		var turn_right := func():
+			if use_swipes:
+				swipe_touch(game, 1, true, Vector2(200, 900))
+				swipe_drag(game, 1, Vector2(288, 900))
+				swipe_touch(game, 1, false, Vector2(288, 900))
+			else:
+				touch(zones, 2, true, Vector2(680, 40))
+				touch(zones, 2, false, Vector2(680, 40))
+		turn_right.call()
+		game._tick(Game.SIM_STEP)
+		check(game.lane == 2 and game.player_x > game._lane_x(1), "First turn moves immediately on the next tick")
+		for frame in range(11):
+			game._tick(Game.SIM_STEP)
+		var incoming_speed := game._player_lateral_speed
+		var incoming_x := game.player_x
+		turn_right.call()
+		check(game.lane == 3 and game._player_lateral_speed == incoming_speed and game.player_x == incoming_x,
+			"The second input extends the target without snapping or restarting the turn")
+		var crossed := false
+		for frame in range(56):
+			var previous_x := game.player_x
+			game._tick(Game.SIM_STEP)
+			if previous_x <= game._lane_x(2) and game.player_x > game._lane_x(2):
+				crossed = game._player_lateral_speed > 100.0
+		check(crossed and absf(game.player_x - game._lane_x(3)) < 0.1,
+			"Two quick turns pass the intermediate lane at speed and settle on the outer lane")
+		turn_right.call()
+		check(game.lane == 3, "A third turn cannot leave the road")
+
+
 func check_controls_and_tutorial(game: Game, zones: ZonesPad, button: NitroButton) -> void:
 	zones.reset()
 	var lane0 := game.lane
@@ -271,6 +307,13 @@ func check_controls_and_tutorial(game: Game, zones: ZonesPad, button: NitroButto
 
 	game.start_run()
 	game.control_mode = "swipe"
+	var swipe_lane := game.lane
+	var swipe_dir := -1 if swipe_lane > 0 else 1
+	swipe_touch(game, 1, true, Vector2(200, 900))
+	swipe_drag(game, 1, Vector2(200 + 31 * swipe_dir, 905))
+	check(game.lane == swipe_lane + swipe_dir, "A short horizontal swipe steers before release")
+	swipe_touch(game, 1, false, Vector2(200 + 60 * swipe_dir, 905))
+	check(game.lane == swipe_lane + swipe_dir, "Releasing a recognized swipe does not steer twice")
 	swipe_touch(game, 1, true, Vector2(200, 900))
 	swipe_touch(game, 2, true, Vector2(200, 1100))
 	swipe_drag(game, 1, Vector2(200, 895))
@@ -281,6 +324,17 @@ func check_controls_and_tutorial(game: Game, zones: ZonesPad, button: NitroButto
 	swipe_drag(game, 1, Vector2(200, 800))
 	check(game.boosting, "Owner upward swipe must still trigger nitro")
 	swipe_touch(game, 1, false, Vector2(200, 800))
+	game.start_run()
+	game.nitro = 1.0
+	swipe_touch(game, 1, true, Vector2(200, 900))
+	swipe_drag(game, 1, Vector2(200, 810))
+	swipe_touch(game, 1, false, Vector2(200, 810))
+	check(game.boosting and not game.full_nitro and game.nitro > 0.65, "A single swipe spends only one charge")
+	game._tick(0.15)
+	swipe_touch(game, 1, true, Vector2(200, 900))
+	swipe_touch(game, 1, false, Vector2(200, 810))
+	check(game.full_nitro and is_zero_approx(game.nitro) and game.boost_t > Game.BOOST_TIME,
+		"A second upward swipe burns the remaining charges, including a release-only swipe")
 	game.start_run()
 	swipe_touch(game, 1, true, Vector2(200, 900))
 	swipe_touch(game, 1, false, Vector2(200, 600), true)

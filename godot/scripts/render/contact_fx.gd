@@ -10,13 +10,14 @@ extends RefCounted
 #   scrapes along another car; one or two pooled lights per burst (preset);
 #   on a wet road they die faster. Each spark that comes to rest scorches the
 #   road buffer.
-# Tyre marks: per wheel, intensity from slip (braking against the grip, a
-#   quick lane change swinging the rear axle, a nitro launch). Dry: dark rubber
-#   with a tread pattern; wet: lighter tracks where the tyre squeezed the water
+# Tyre marks: per wheel, intensity from the brief hard brake bite. Dry: dark
+#   rubber with longitudinal grooves; wet: lighter tracks squeezing water
 #   away; after a puddle, wet footprints on dry asphalt. All baked once into
-#   the road buffer. Hard dry braking also smokes.
-
-const WHEELS := [Vector2(-0.31, -0.30), Vector2(0.31, -0.30), Vector2(-0.31, 0.32), Vector2(0.31, 0.32)]
+#   the road buffer.
+# Brake smoke: hard dry braking sheds rubber smoke from each tyre while the
+#   car sheds speed. The cloud is carried by the wakes of the cars, parts
+#   around their bodies, rolls in a divergence-free swirl and lingers for
+#   several seconds; TyreSmoke renders it as one lit density field.
 
 var game  # Game
 var stack  # RenderStack
@@ -24,17 +25,27 @@ var params: Dictionary = {}
 var rng := RandomNumberGenerator.new()
 
 var sparks: Array = []   # {p, v, temp, life, wet}
-var smoke: Array = []    # {p, v, life, max, size}
+var smoke: Array = []    # road-space puffs, integrated by TyreSmoke
+var smoke_renderer
+var _smoke_rng := RandomNumberGenerator.new()
+var _smoke_credit := [0.0, 0.0, 0.0, 0.0]
+var _smoke_time := -1.0
+var _smoke_scroll := 0.0
+var _smoke_speed := 0.0
+var _smoke_level := 0.0
+var _smoke_clock := 0.0
+const SMOKE_RATE := 72.0       # particles per second per tyre at full slip, Ultra
+const SMOKE_TAIL := 0.65       # s, hot tyres keep smoking after the hardest bite
+const SMOKE_FOLLOW := 2.2      # 1/s, how quickly smoke takes up the local air speed
+const SMOKE_LIFE := Vector2(5.0, 7.5)
 var _bursts: Array = []  # {p, life, energy}
 var _prev_wheels: Array = []
 var _prev_scroll := 0.0
-var _prev_x := 0.0
 var _have_prev := false
 var _was_crashed := false
 var _wet_feet := 0.0
 var _scrape_t := 0.0
-var _launch_t := 0.0
-var _was_boosting := false
+var _prev_slips := [0.0, 0.0, 0.0, 0.0]
 
 static var _tread_tex: ImageTexture
 
@@ -46,38 +57,52 @@ func setup(p_game, p_stack) -> void:
 	_make_tread()
 	stack.emissive_painters.append(paint_sparks)
 	stack.bloom_painters.append(paint_spark_bloom)
-	stack.particle_painters.append(paint_smoke)
+	smoke_renderer = preload("res://scripts/render/tyre_smoke.gd").new()
+	stack.add_child(smoke_renderer)
+	smoke_renderer.setup(game)
+	_smoke_rng.seed = 73571
 
 
 func apply_params(p: Dictionary) -> void:
 	params = p
+	smoke_renderer.apply_params(p)
 
 
 func reset() -> void:
 	sparks.clear()
 	smoke.clear()
+	_smoke_credit = [0.0, 0.0, 0.0, 0.0]
+	_smoke_time = -1.0
+	_smoke_scroll = 0.0
+	_smoke_speed = 0.0
+	_smoke_level = 0.0
+	_smoke_clock = 0.0
+	_smoke_rng.seed = 73571
+	if smoke_renderer != null:
+		smoke_renderer.sync(smoke)
 	_bursts.clear()
 	_prev_wheels.clear()
 	_have_prev = false
 	_was_crashed = false
 	_wet_feet = 0.0
 	_scrape_t = 0.0
-	_launch_t = 0.0
-	_was_boosting = false
+	_prev_slips = [0.0, 0.0, 0.0, 0.0]
 	rng.seed = 5150
 
 
 static func _make_tread() -> void:
 	if _tread_tex != null:
 		return
-	# 16x32 tread strip: chevron blocks; repeats along the road.
-	var img := Image.create(16, 32, false, Image.FORMAT_RGBA8)
-	for y in range(32):
-		for x in range(16):
-			var cx := absf(float(x) - 7.5) / 7.5
-			var groove := fposmod(float(y) + cx * 6.0, 8.0) < 2.0
-			var edge := cx > 0.86
-			var a := 0.25 if groove else (0.75 if edge else 1.0)
+	# Sliding rubber is smeared, with fine longitudinal striations and soft
+	# edges. A stamped chevron tread made braking look like caterpillar tracks.
+	var img := Image.create(32, 64, false, Image.FORMAT_RGBA8)
+	for y in range(64):
+		for x in range(32):
+			var cx := absf(float(x) - 15.5) / 15.5
+			var edge := 1.0 - smoothstep(0.78, 1.0, cx)
+			var grooves := 0.55 if x in [6, 12, 19, 25] else 1.0
+			var abrasion := 0.94 + 0.06 * sin(float(y) * TAU / 64.0 + float(x) * 0.43)
+			var a := edge * grooves * abrasion
 			img.set_pixel(x, y, Color(1, 1, 1, a))
 	_tread_tex = ImageTexture.create_from_image(img)
 
@@ -209,87 +234,233 @@ func paint_spark_bloom(ci: CanvasItem) -> void:
 
 func _wheel_pos(i: int) -> Vector2:
 	var g = game
-	var w: Vector2 = WHEELS[i]
-	var local := Vector2(w.x * g.car_w, w.y * g.car_h).rotated(g.player_tilt)
-	return Vector2(g.player_x, g.player_y) + local
+	var sprite: Dictionary = g._race_sprite(g._player_art)
+	var box := CarLamps.draw_box(sprite, g.car_w, g.car_h)
+	var spec: Dictionary = CarModel3D.SPECS.get(g.player_silhouette, CarModel3D.SPECS.sedan)
+	var axle := float(spec.get("wb", 0.6)) * 0.47
+	var track := 0.443 if not sprite.is_empty() else 0.475
+	var local := Vector2((-track if i % 2 == 0 else track) * box.x,
+		(-axle if i < 2 else axle) * box.y).rotated(g.player_visual_rotation())
+	return g.player_visual_position() + local
 
 
 func _update_marks(dt: float) -> void:
 	var g = game
 	if not g.running or g.crashed or g.demo:
 		_have_prev = false
+		_prev_slips = [0.0, 0.0, 0.0, 0.0]
 		return
 	var scroll: float = g.scroll
 	var travel := scroll - _prev_scroll
-	var lat_v: float = (g.player_x - _prev_x) / maxf(dt, 0.0001) if _have_prev else 0.0
-	if g.boosting and not _was_boosting:
-		_launch_t = 0.35
-	_was_boosting = g.boosting
-	_launch_t = maxf(0.0, _launch_t - dt)
-	var mu: float = g.grip_mu
+	if travel < 0.0 or travel > 500.0:
+		_have_prev = false
+		_prev_slips = [0.0, 0.0, 0.0, 0.0]
 	var wet: float = g.wetness
 	if g.puddle_depth > 0.2:
 		_wet_feet = 1.6
 	_wet_feet = maxf(0.0, _wet_feet - dt)
 	var braking: bool = g.braking and not g.overheated and g.speed > 130.0
-	# Slip per wheel: braking loads the front; a quick lane change swings the
-	# rear axle out (more on a slippery road); a nitro launch spins the rears.
-	var brake_slip := 0.0
-	if braking:
-		brake_slip = clampf(g.speed / maxf(1.0, g.top_speed), 0.3, 1.0) * (1.25 - mu * 0.4)
-	var swing := clampf(absf(lat_v) / 900.0, 0.0, 1.0) * (1.6 - mu)
-	if swing < 0.18:
-		swing = 0.0
-	var launch := _launch_t / 0.35
+	# Load rises briefly at pedal application, then the tyres roll again.
+	# Holding the brake never continually renews this envelope.
+	var brake_slip: float = g.brake_response.mark_level if braking else 0.0
+	# Ordinary acceleration and lane changes do not imply locked tyres.
+	var sprite: Dictionary = g._race_sprite(g._player_art)
+	var box := CarLamps.draw_box(sprite, g.car_w, g.car_h)
+	var wheel_spec: Dictionary = CarModel3D.SPECS.get(g.player_silhouette, CarModel3D.SPECS.sedan)
+	# Allow for the feathered rubber edges: the opaque centre should read as
+	# a car tyre, not a thin line. Broad off-road/sport tyres leave more rubber.
+	var tyre_width := box.x * clampf(float(wheel_spec.get("ww", 0.225)) / float(wheel_spec.get("W", 1.8)) * 1.45, 0.16, 0.21)
 	if _have_prev and travel > 0.5:
 		for i in range(4):
 			var rear := i >= 2
-			var slip_amt := brake_slip * (1.0 if not rear else 0.8)
-			if rear:
-				slip_amt = maxf(slip_amt, maxf(swing, launch))
+			var slip_amt := brake_slip * (0.65 if rear else 1.0)
 			var a: Vector2 = _prev_wheels[i] + Vector2(0.0, travel)
 			var b := _wheel_pos(i)
-			if slip_amt > 0.05:
+			var previous := float(_prev_slips[i])
+			if maxf(slip_amt, previous) > 0.015:
 				if wet > 0.35:
-					# The tyre squeezes the water film away: a lighter track.
-					stack.road_buffer.line(a, b, g.car_w * 0.13, Color(0.62, 0.66, 0.70, 0.16 * slip_amt * wet), scroll)
+					# Locked rubber still leaves a dark trace on a wet surface;
+					# pale water-only ribbons vanished under wet reflections.
+					var opacity := lerpf(0.76, 0.50, wet)
+					stack.road_buffer.ribbon(a, b, tyre_width,
+						Color(0.025, 0.030, 0.038, opacity * previous), _tread_tex, scroll,
+						Color(0.025, 0.030, 0.038, opacity * slip_amt))
 				else:
-					stack.road_buffer.ribbon(a, b, g.car_w * 0.15, Color(0.035, 0.035, 0.04, 0.42 * slip_amt), _tread_tex, scroll)
+					stack.road_buffer.ribbon(a, b, tyre_width,
+						Color(0.022, 0.020, 0.019, 0.76 * previous), _tread_tex, scroll,
+						Color(0.022, 0.020, 0.019, 0.76 * slip_amt))
 			elif _wet_feet > 0.0 and wet < 0.6:
 				# Wet footprints after a puddle, fading as the tyres dry.
-				stack.road_buffer.line(a, b, g.car_w * 0.12, Color(0.05, 0.07, 0.09, 0.22 * (_wet_feet / 1.6)), scroll)
-		if braking and wet < 0.3 and brake_slip > 0.55 and int(params.get("level", 1)) >= 1:
-			for i in range(2):
-				if rng.randf() < dt * 22.0:
-					var wp := _wheel_pos(2 + i)
-					smoke.append({"p": wp, "v": Vector2(rng.randf_range(-20, 20), rng.randf_range(40, 120)),
-						"life": 0.9, "max": 0.9, "size": rng.randf_range(10.0, 18.0)})
+				stack.road_buffer.line(a, b, tyre_width * 0.9, Color(0.05, 0.07, 0.09, 0.22 * (_wet_feet / 1.6)), scroll)
+			_prev_slips[i] = slip_amt
 	for i in range(4):
 		if _prev_wheels.size() < 4:
 			_prev_wheels.append(Vector2.ZERO)
 		_prev_wheels[i] = _wheel_pos(i)
 	_prev_scroll = scroll
-	_prev_x = g.player_x
 	_have_prev = true
 
 
 func _update_smoke(dt: float) -> void:
-	var travel: float = (game.speed if game.running else 0.0) * dt
+	var clock: float = game.t
+	var scroll: float = game.scroll
+	# Use the simulation clock and actual road travel: pause freezes the cloud,
+	# slow motion slows its evolution, and rewinding cannot leave future smoke.
+	if game.rewinding or (_smoke_time >= 0.0 and (clock < _smoke_time or scroll < _smoke_scroll - 0.5)):
+		smoke.clear()
+		_smoke_credit = [0.0, 0.0, 0.0, 0.0]
+		_smoke_level = 0.0
+	var elapsed := clampf(clock - _smoke_time, 0.0, 0.1) if _smoke_time >= 0.0 else minf(dt, 0.05)
+	if game.paused or game.rewinding:
+		elapsed = 0.0
+	var speed := float(game.speed)
+	var deceleration := 0.0
+	if elapsed > 0.0 and _smoke_time >= 0.0:
+		deceleration = maxf(0.0, _smoke_speed - speed) / elapsed
+	_smoke_time = clock
+	_smoke_scroll = scroll
+	if elapsed > 0.0:
+		_smoke_speed = speed
+		_smoke_clock += elapsed
+	smoke_renderer.update_obstacles()
+	if elapsed > 0.0:
+		_advance_smoke(elapsed, scroll)
+	_emit_brake_smoke(elapsed, speed, deceleration)
+	for m: Dictionary in smoke:
+		m.p = Vector2(m.road_p) + Vector2(0.0, scroll)
+	smoke_renderer.sync(smoke, _smoke_clock)
+
+
+func _emit_brake_smoke(elapsed: float, speed: float, deceleration: float) -> void:
+	var dry := 1.0 - smoothstep(0.10, 0.30, float(game.wetness))
+	var active: bool = game.running and not game.demo and not game.crashed and not game.paused \
+		and not game.rewinding and game.braking and not game.overheated and dry > 0.0
+	if not active:
+		# Rolling tyres stop smoking at once. Stagger the four tyres so the
+		# next plume does not start as rows of paired, identical puffs.
+		_smoke_level = 0.0
+		_smoke_credit = [0.35, 0.05, 0.20, 0.65]
+		return
+	if elapsed <= 0.0:
+		return
+	# Smoke follows the rubber actually shed: the initial bite, then the hard
+	# deceleration that follows it, with a short tail while the tyres stay hot.
+	var target := maxf(float(game.brake_response.mark_level), smoothstep(700.0, 3200.0, deceleration))
+	target *= smoothstep(220.0, 520.0, speed) * dry
+	_smoke_level = maxf(target, _smoke_level * exp(-elapsed / SMOKE_TAIL))
+	if _smoke_level < 0.12:
+		return
+	var capacity := int(params.get("smoke_particles", 170))
+	# Fewer, larger particles on lower presets keep the same cloud volume.
+	var budget := float(capacity) / 400.0
+	var room := 1.0 - pow(float(smoke.size()) / float(capacity), 4.0)
+	for wheel in range(4):
+		_smoke_credit[wheel] += elapsed * SMOKE_RATE * budget * _smoke_level * room * (1.0 if wheel < 2 else 0.8)
+		while float(_smoke_credit[wheel]) >= 1.0:
+			_smoke_credit[wheel] -= 1.0
+			if smoke.size() < capacity:
+				_emit_smoke(wheel, _smoke_level, budget)
+
+
+func _emit_smoke(wheel: int, level: float, budget: float) -> void:
+	var position := _wheel_pos(wheel) + Vector2(_smoke_rng.randf_range(-3.0, 3.0), _smoke_rng.randf_range(-5.0, 5.0))
+	var side := -1.0 if wheel % 2 == 0 else 1.0
+	var grow := pow(1.0 / budget, 0.35)
+	var size: float = float(game.car_w) * 0.14 * grow
+	smoke.append({"road_p": position - Vector2(0.0, game.scroll), "p": position,
+		# Sliding rubber is dragged forward by the tyre and thrown outward.
+		"v": Vector2(side * _smoke_rng.randf_range(40.0, 150.0), -float(game.speed) * _smoke_rng.randf_range(0.42, 0.62)),
+		"age": 0.0, "max": _smoke_rng.randf_range(SMOKE_LIFE.x, SMOKE_LIFE.y),
+		"size": size, "grow": float(game.car_w) * _smoke_rng.randf_range(0.85, 1.35) * grow,
+		"mass": lerpf(2.2, 3.2, level) * (1.0 if wheel < 2 else 0.85),
+		"r": size, "d": 0.0, "youth": 1.0,
+		"seed": _smoke_rng.randf(), "spin": _smoke_rng.randf_range(-0.3, 0.3), "rot": _smoke_rng.randf() * TAU,
+		"wheel": wheel})
+
+
+func _advance_smoke(elapsed: float, scroll: float) -> void:
+	var bodies: Array = smoke_renderer.obstacles
+	var wind_velocity := Vector2(float(game.wind) * 15.0, 0.0)
+	var follow := 1.0 - exp(-elapsed * SMOKE_FOLLOW)
 	for i in range(smoke.size() - 1, -1, -1):
 		var m: Dictionary = smoke[i]
-		m.life -= dt
-		if m.life <= 0.0:
+		var age := float(m.age) + elapsed
+		var life := float(m.max)
+		if age >= life:
 			smoke.remove_at(i)
 			continue
-		m.p += m.v * dt + Vector2(0.0, travel * 0.35)
-		m.v *= exp(-dt * 1.5)
-	while smoke.size() > 60:
-		smoke.pop_front()
+		m.age = age
+		var radius := float(m.size) + float(m.grow) * (1.0 - exp(-age / 1.3)) + age * 3.0
+		var road_p: Vector2 = m.road_p
+		var p := road_p + Vector2(0.0, scroll)
+		var v: Vector2 = m.v
+		var air := wind_velocity + _swirl(road_p, _smoke_clock, float(m.seed)) * (0.5 + minf(age, 2.0) * 0.45)
+		var reach := radius * 0.5
+		for body: Dictionary in bodies:
+			var half: Vector2 = body.half
+			var offset := p - Vector2(body.p)
+			if absf(offset.x) > half.x * 3.0 + radius or offset.y < -half.y * 1.6 - radius or offset.y > half.y * 9.0:
+				continue
+			var angle := float(body.angle)
+			var local := offset.rotated(-angle)
+			var body_v: Vector2 = body.v
+			var body_speed := float(body.speed)
+			# Wake: air behind a moving body is dragged along with it and
+			# drawn into the low pressure right behind the rear bumper.
+			if local.y > half.y:
+				var behind := local.y - half.y
+				var lateral := local.x / (half.x * 1.6 + radius * 0.4)
+				var w := exp(-behind / (half.y * 3.6)) * exp(-lateral * lateral)
+				var close := exp(-behind / (half.y * 0.9))
+				var draw_in := Vector2(-signf(local.x) * body_speed * 0.07 * close * minf(absf(lateral), 1.0), 0.0)
+				air += body_v * 0.9 * w + draw_in.rotated(angle)
+			var nearest := local.clamp(-half, half)
+			var delta := local - nearest
+			var distance := delta.length()
+			var normal: Vector2
+			if distance > 0.0001:
+				normal = delta / distance
+			else:
+				var gap := half - local.abs()
+				normal = Vector2(signf(local.x) if local.x != 0.0 else 1.0, 0.0) if gap.x < gap.y \
+					else Vector2(0.0, signf(local.y) if local.y != 0.0 else 1.0)
+				distance = -minf(gap.x, gap.y)
+			var influence := half.x * 1.6 + reach
+			if distance < influence:
+				var world_normal := normal.rotated(angle)
+				var falloff := 1.0 - smoothstep(reach * 0.5, influence, distance)
+				# The nose shoves the cloud aside, mostly sideways as air spills
+				# around the body; the flanks drag it along.
+				var approach := maxf(0.0, body_v.dot(world_normal))
+				var spill := world_normal
+				if normal.y < -0.3:
+					spill = Vector2((1.0 if local.x >= 0.0 else -1.0) * 1.4, normal.y).normalized().rotated(angle)
+				air += spill * approach * 0.9 * falloff + body_v * 0.30 * falloff * (1.0 - absf(normal.y))
+				if distance < reach:
+					p += world_normal * (reach - distance)
+					var inward := (v - body_v).dot(world_normal)
+					if inward < 0.0:
+						v -= world_normal * inward
+		v += (air - v) * follow
+		p += v * elapsed
+		m.road_p = p - Vector2(0.0, scroll)
+		m.v = v
+		m.r = radius
+		m.rot = float(m.rot) + float(m.spin) * elapsed
+		var progress := age / life
+		var fade := smoothstep(0.0, 0.06, age) * (1.0 - smoothstep(0.35, 1.0, progress))
+		m.d = float(m.mass) * fade * pow(float(m.size) / radius, 1.0)
+		m.youth = exp(-age / 0.9)
 
 
-func paint_smoke(ci: CanvasItem) -> void:
-	var tex: Texture2D = game.glow_tex
-	for m in smoke:
-		var k: float = float(m.life) / float(m.max)
-		var r: float = float(m.size) * (2.4 - k * 1.4)
-		ci.draw_texture_rect(tex, Rect2(m.p - Vector2(r, r), Vector2(r, r) * 2.0), false, Color(0.82, 0.83, 0.84, 0.22 * k))
+# Divergence-free swirl from the curl of a slowly drifting stream function,
+# so the cloud rolls and folds without gaining or losing area.
+func _swirl(p: Vector2, clock: float, seed: float) -> Vector2:
+	var phase := seed * 2.3
+	var a := p.x * 0.013 + clock * 0.6 + phase
+	var b := p.y * 0.011 - clock * 0.45
+	var c := p.x * 0.031 - p.y * 0.009 - clock * 1.1
+	var d := p.y * 0.027 + clock * 0.8 + phase
+	var dx := 0.013 * cos(a) * cos(b) + 0.45 * 0.031 * cos(c) * cos(d)
+	var dy := -0.011 * sin(a) * sin(b) + 0.45 * (-0.009 * cos(c) * cos(d) - 0.027 * sin(c) * sin(d))
+	return Vector2(dy, -dx) * 2400.0

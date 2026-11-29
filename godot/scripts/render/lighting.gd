@@ -164,11 +164,9 @@ static func _make_cone(lamp_nx: float) -> ImageTexture:
 				var prof := exp(-3.2 * d * d)
 				var beam := clampf(prof * (0.55 * reach + 0.58 * hot), 0.0, 1.0)
 				a += beam * (1.0 - a)
-			# Spill: a dim wide fan close to the bumper.
-			a += 0.12 * exp(-pow(v / 0.18, 2.0)) * clampf(1.0 - absf(nx), 0.0, 1.0)
 			# Fade in past the bumper, die out before the far end and never
 			# touch the texture's sides, so the beam is never cut off.
-			a *= smoothstep(0.0, 0.09, v)
+			a *= smoothstep(0.0, 0.055, v)
 			a *= 1.0 - smoothstep(0.72, 0.98, v)
 			a *= 1.0 - smoothstep(0.66, 0.98, absf(nx))
 			var c := clampf(a, 0.0, 1.0)
@@ -234,7 +232,7 @@ func _add(kind: int, pos: Vector2, dir: float, col: Color, energy: float, radius
 
 
 # kind: 0 cone, 1 point. prio higher = more important.
-func _request(kind: int, pos: Vector2, rot: float, col: Color, energy: float, size: float, prio: float, shadow_ok: bool, key := -1, spread := 0.14) -> void:
+func _request(kind: int, pos: Vector2, rot: float, col: Color, energy: float, size: float, prio: float, shadow_ok: bool, key := -1, lamp_offset := Vector2.ZERO) -> void:
 	# Hysteresis: a light that had a PointLight2D last frame keeps it unless
 	# something clearly more important needs it, so beams never flicker.
 	if key != -1 and _had_light.has(key):
@@ -254,7 +252,8 @@ func _request(kind: int, pos: Vector2, rot: float, col: Color, energy: float, si
 	r["prio"] = prio
 	r["shadow"] = shadow_ok
 	r["key"] = key
-	r["spread"] = spread
+	r["lamp_offset"] = lamp_offset
+	r["spread"] = lamp_offset.length() / size * 4.0 if kind == 0 else 0.14
 	_req_count += 1
 
 
@@ -274,21 +273,21 @@ func collect() -> void:
 	var g = game
 	var light: float = headlight_level()
 	var H: float = g.H
-	var ref := Vector2(g.player_x, g.player_y)
+	var ref: Vector2 = g.player_visual_position()
+	var shake_offset := Vector2(g._sx, g._sy)
 	# Player. Lamp positions come from the measured anchors of the car's
 	# own model (render/car_lamps.gd), rotated with the body yaw.
 	if g.running and not g.demo:
-		var tilt: float = g.player_tilt
+		var tilt: float = g.player_visual_rotation()
 		var sprite: Dictionary = g._race_sprite(g._player_art)
 		var box := CarLamps.draw_box(sprite, g.car_w, g.car_h)
-		CarLamps.points(CarLamps.anchors(g._player_art, sprite, true), Vector2(g.player_x, g.player_y), box, tilt, _lp)
+		CarLamps.points(CarLamps.anchors(g._player_art, sprite, true), ref + shake_offset, box, tilt, _lp)
 		var hl: Vector2 = _lp.head[0]
 		var hr: Vector2 = _lp.head[1]
 		if light > 0.02:
 			_add(HEAD, hl, -PI * 0.5 + tilt, Color(1.0, 0.93, 0.80), light, 560.0, -2)
 			_add(HEAD, hr, -PI * 0.5 + tilt, Color(1.0, 0.93, 0.80), light, 560.0, -2)
-			_request(0, (hl + hr) * 0.5 + Vector2(0.0, -4.0).rotated(tilt), tilt, Color(1.0, 0.94, 0.82), 1.35 * light, 620.0, 1000.0, true, -2,
-				hl.distance_to(hr) / 620.0 * 2.0)
+			_request(0, (hl + hr) * 0.5, tilt, Color(1.0, 0.94, 0.82), 1.35 * light, 620.0, 1000.0, true, -2, (hr - hl) * 0.5)
 		var braking: bool = g.braking and not g.overheated
 		var tl: Vector2 = _lp.tail[0]
 		var tr: Vector2 = _lp.tail[1]
@@ -323,7 +322,7 @@ func collect() -> void:
 		var tid := _tid(c)
 		var sprite: Dictionary = g._race_sprite(c)
 		var yaw := float(c.get("yaw", 0.0))
-		CarLamps.points(CarLamps.anchors(c, sprite, false), Vector2(cx, cy), CarLamps.draw_box(sprite, cw, ch), yaw, _lp)
+		CarLamps.points(CarLamps.anchors(c, sprite, false), Vector2(cx, cy) + shake_offset, CarLamps.draw_box(sprite, cw, ch), yaw, _lp)
 		var hl: Vector2 = _lp.head[0]
 		var hr: Vector2 = _lp.head[1]
 		var bus := int(c.get("kind", 0)) == 4
@@ -332,9 +331,9 @@ func collect() -> void:
 			var lens := light * (1.03 if bus else 0.85)
 			_add(HEAD, hl, -PI * 0.5 + yaw, Color(1.0, 0.92, 0.76), lens, beam, i)
 			_add(HEAD, hr, -PI * 0.5 + yaw, Color(1.0, 0.92, 0.76), lens, beam, i)
-			_request(0, (hl + hr) * 0.5 + Vector2(0.0, -4.0).rotated(yaw), yaw,
+			_request(0, (hl + hr) * 0.5, yaw,
 				Color(1.0, 0.92, 0.78), (1.4 if bus else 1.1) * light, beam,
-				520.0 - dist * 0.18 + (60.0 if onscreen else -120.0), true, tid * 4, hl.distance_to(hr) / beam * 2.0)
+				520.0 - dist * 0.18 + (60.0 if onscreen else -120.0), true, tid * 4, (hr - hl) * 0.5)
 		var braking := bool(c.get("braking", false))
 		var tl: Vector2 = _lp.tail[0]
 		var tr: Vector2 = _lp.tail[1]
@@ -410,7 +409,7 @@ static func street_flicker(index: int, t: float) -> float:
 # --- per frame --------------------------------------------------------------
 
 func frame(dt: float) -> void:
-	flash = float(game.lightning) * 0.85
+	flash = float(game.lightning) * 0.52
 	collect()
 	_update_ambient()
 	_assign_lights()
@@ -423,7 +422,7 @@ func _update_ambient() -> void:
 	var g = game
 	var amb: Color = g.get_sky_ambient()
 	var night: float = g.get_night_factor()
-	var dark := lerpf(1.0, 0.34, night)
+	var dark := lerpf(1.0, 0.34 + float(g.fog_amount) * 0.13, night)
 	dark *= 1.0 - float(g.blackout_amount) * 0.45
 	dark *= 1.0 - float(g.storm_amount) * 0.10
 	amb = Color(amb.r * dark, amb.g * dark, amb.b * (dark + night * 0.04), 1.0)
@@ -534,8 +533,8 @@ func _update_occluders() -> void:
 		if g.running and not g.demo:
 			var o := _occluder()
 			o.occluder = _car_poly
-			o.position = Vector2(g.player_x, g.player_y)
-			o.rotation = g.player_tilt
+			o.position = g.player_visual_position()
+			o.rotation = g.player_visual_rotation()
 			var box := CarLamps.draw_box(g._race_sprite(g._player_art), g.car_w, g.car_h)
 			o.scale = box * Vector2(0.84, 0.90)
 		# Lamp posts: their shadows fall across the lanes from the next lamp.
@@ -680,8 +679,8 @@ func paint_emissive(ci: CanvasItem) -> void:
 		var p: Vector2 = s.pos
 		match int(s.kind):
 			HEAD:
-				_bulb(ci, p, 16.0, col, 0.55 * e)
-				_bulb(ci, p, 6.0, Color(1, 1, 1), 0.9 * e)
+				_bulb(ci, p, 7.0, col, 0.65 * e)
+				_bulb(ci, p, 3.0, Color(1, 1, 1), 0.74 * e)
 			TAIL:
 				_bulb(ci, p, 12.0, col, 0.55 * e)
 			BRAKE:
@@ -703,7 +702,7 @@ func paint_bloom(ci: CanvasItem) -> void:
 		var p: Vector2 = s.pos
 		match int(s.kind):
 			HEAD:
-				_bulb(ci, p, 34.0, col, 0.7 * e)
+				_bulb(ci, p, 12.0, col, 0.36 * e)
 			TAIL:
 				_bulb(ci, p, 24.0, col, 0.5 * e)
 			BRAKE:
@@ -736,6 +735,8 @@ func paint_light_pools(ci: CanvasItem) -> void:
 	# light moving between the pool and this fallback does not visibly change.
 	var albedo := 0.28 * (1.0 - float(game.wetness) * 0.25)
 	for oi in range(assigned, _req_count):
+		if oi >= _order.size():
+			continue
 		var r: Dictionary = _requests[_order[oi]]
 		if int(r.kind) == 2:
 			continue

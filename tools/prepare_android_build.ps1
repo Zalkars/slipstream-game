@@ -37,6 +37,61 @@ if (-not $installed -or -not (Test-Path -LiteralPath $godotLibrary)) {
 }
 New-Item -ItemType File -Path (Join-Path $build '.gdignore') -Force | Out-Null
 
+$activity = Join-Path $build 'src\main\java\com\godot\game\GodotApp.java'
+$startupFolder = Split-Path -Parent $activity
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'android-startup\SlipstreamStartup.java') -Destination $startupFolder -Force
+$drawable = Join-Path $build 'res\drawable-nodpi'
+New-Item -ItemType Directory -Path $drawable -Force | Out-Null
+foreach ($layer in @('body', 'trail', 'car')) {
+    Copy-Item -LiteralPath (Join-Path $project "art\brand\logo_$layer.png") -Destination (Join-Path $drawable "slipstream_startup_$layer.png") -Force
+}
+# Godot replaces src/main/assets during export. A raw Android resource survives
+# that pass and is available before the engine has loaded its font resources.
+$startupFonts = Join-Path $build 'res\raw'
+New-Item -ItemType Directory -Path $startupFonts -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $project 'fonts\Orbitron.ttf') -Destination (Join-Path $startupFonts 'slipstream_wordmark.ttf') -Force
+$startupValues = Join-Path $build 'res\values'
+New-Item -ItemType Directory -Path $startupValues -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'android-startup\slipstream_theme.xml') -Destination (Join-Path $startupValues 'slipstream_theme.xml') -Force
+$startupManifest = Join-Path $build 'src\main\AndroidManifest.xml'
+$manifestText = Get-Content -Raw -LiteralPath $startupManifest
+$manifestText = $manifestText.Replace('android:theme="@style/GodotAppSplashTheme"', 'android:theme="@style/SlipstreamSplashTheme"')
+if (-not $manifestText.Contains('android:theme="@style/SlipstreamSplashTheme"')) {
+    throw 'Cannot install the dark Android startup theme.'
+}
+[IO.File]::WriteAllText($startupManifest, $manifestText, [Text.UTF8Encoding]::new($false))
+
+$activityText = Get-Content -Raw -LiteralPath $activity
+if (-not $activityText.Contains('SlipstreamStartup.install(this);')) {
+    $onCreate = 'super.onCreate(savedInstanceState);'
+    $stockSplash = 'if (godot != null && godot.getDisableGodotSplash()) {'
+    $mainLoop = 'runOnUiThread(updateWindowAppearance);'
+    foreach ($anchor in @($onCreate, $stockSplash, $mainLoop)) {
+        if ([regex]::Matches($activityText, [regex]::Escape($anchor)).Count -ne 1) {
+            throw "Cannot install the startup view in $activity. Expected one '$anchor'."
+        }
+    }
+    $activityText = $activityText.Replace($onCreate, "$onCreate`n`t`tboolean showStartup = !BuildConfig.FLAVOR.equals(`"instrumented`");`n`t`tif (showStartup) SlipstreamStartup.install(this);")
+    $activityText = $activityText.Replace($stockSplash, 'if (!showStartup && godot != null && godot.getDisableGodotSplash()) {')
+    $activityText = $activityText.Replace($mainLoop, "$mainLoop`n`t`tgetWindow().getDecorView().postDelayed(() -> SlipstreamStartup.dismiss(this), 4000L);")
+    [IO.File]::WriteAllText($activity, $activityText, [Text.UTF8Encoding]::new($false))
+}
+if (-not $activityText.Contains('SlipstreamStartup.begin(this);')) {
+    $startupInstall = 'if (showStartup) SlipstreamStartup.install(this);'
+    if (-not $activityText.Contains($startupInstall)) { throw 'Cannot attach the Android splash exit listener.' }
+    $startupExit = @'
+if (showStartup) {
+            SlipstreamStartup.install(this);
+            splashScreen.setOnExitAnimationListener(provider -> {
+                SlipstreamStartup.begin(this);
+                provider.remove();
+            });
+        }
+'@
+    $activityText = $activityText.Replace($startupInstall, $startupExit)
+    [IO.File]::WriteAllText($activity, $activityText, [Text.UTF8Encoding]::new($false))
+}
+
 # Godot's export forks a single-use Gradle daemon (it passes JVM settings), and
 # that daemon's default 512 MB heap is too small for Jetifier on the ~100 MB
 # godot-lib AAR ("Java heap space"). Give it 4 GB; no persistent daemon.

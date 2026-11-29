@@ -65,15 +65,15 @@ void seg_params(float idx, out vec4 a, out vec4 b, out vec4 c) {
 	} else if (r < 0.36) { // old grey: cracks, patches, worn paint
 		a = vec4(1.0, 1.0, 0.35, 0.0); b = vec4(0.0, 0.65, 0.0, 1.0);
 	} else if (r < 0.48) { // rutted lanes
-		a = vec4(0.85, 0.35, 1.0, 0.0); b = vec4(0.0, 0.35, 0.0, 0.3);
+		a = vec4(0.85, 0.0, 1.0, 0.0); b = vec4(0.0, 0.35, 0.0, 0.3);
 	} else if (r < 0.58) { // concrete slabs (bridge / flyover)
-		a = vec4(1.0, 0.15, 0.1, 1.0); b = vec4(0.0, 0.25, 0.0, 0.0);
+		a = vec4(1.0, 0.0, 0.1, 1.0); b = vec4(0.0, 0.25, 0.0, 0.0);
 	} else if (r < 0.66) { // road repair: milling, yellow temporary lines
-		a = vec4(0.78, 0.2, 0.2, 0.0); b = vec4(1.0, 0.85, 1.0, 0.6);
+		a = vec4(0.78, 0.0, 0.2, 0.0); b = vec4(1.0, 0.85, 1.0, 0.6);
 	} else if (r < 0.77) { // porous drainage asphalt: very dark, open, dries fast
 		a = vec4(0.35, 0.0, 0.1, 0.0); b = vec4(0.0, 0.1, 0.0, 0.0); c = vec4(1.0, 0.0, 0.0, 0.0);
 	} else if (r < 0.88) { // chip seal: light, coarse stones on top
-		a = vec4(0.9, 0.25, 0.2, 0.0); b = vec4(0.0, 0.45, 0.0, 0.2); c = vec4(0.0, 1.0, 0.0, 0.0);
+		a = vec4(0.9, 0.0, 0.2, 0.0); b = vec4(0.0, 0.45, 0.0, 0.2); c = vec4(0.0, 1.0, 0.0, 0.0);
 	} else if (r < 0.93) { // red high-friction surfacing
 		a = vec4(0.7, 0.0, 0.1, 0.0); b = vec4(0.0, 0.15, 0.0, 0.0); c = vec4(0.0, 0.3, 1.0, 0.0);
 	} else {               // patchwork: decades of repairs
@@ -133,17 +133,20 @@ void fragment() {
 		// Patchwork repairs come in every age: fresh black to faded grey.
 		float age = hash1(pc.x * 7.0 + pc.y * 59.0) * C.w;
 		col = mix(col, mix(vec3(0.21, 0.215, 0.225), vec3(0.33, 0.33, 0.335), age) * (0.85 + grain * 0.3), patch * 0.72);
-		// Cracks: a thin network at a larger scale, only where the road is
-		// tired (masked by the low-frequency wear), never a cobblestone grid.
-		float cn = texture(detail, vec2(u, v) / 430.0 + vec2(0.21, 0.08)).b;
-		float crack = smoothstep(0.91, 0.99, cn) * A.y * (1.0 - patch) * smoothstep(0.50, 0.78, big.b);
-		col *= 1.0 - crack * 0.30;
-		h -= crack * 0.8;
+		// Cracks cluster in scattered worn spots on old and patched asphalt.
+		float worn = hash1(pc.x * 41.0 + pc.y * 97.0 + 313.0);
+		float crack_mask = step(0.84, worn) * (1.0 - smoothstep(0.25, 0.45, shape));
+		float cn = texture(detail, vec2(u, v) / 370.0 + vec2(0.21, 0.08)).b;
+		float crack = smoothstep(0.95, 0.995, cn) * crack_mask * A.y * (1.0 - patch);
+		col *= 1.0 - crack * 0.25;
+		h -= crack * 0.30;
 		// Ruts and tyre polish.
 		col *= 1.0 - track * (0.06 + 0.16 * A.z);
-		// Oil drips between the wheel tracks.
-		float oil = smoothstep(0.74, 0.88, texture(detail, vec2(u * 1.7, v) / 620.0 + vec2(0.13, 0.52)).a) * centre * (0.4 + 0.6 * big.b);
-		col *= 1.0 - oil * 0.45;
+		// Small, faint oil drips between wheel tracks. Large high-contrast
+		// stains read as detached cast shadows, especially on a clear day.
+		float oil_centre = exp(-pow(lf / 0.075, 2.0));
+		float oil = smoothstep(0.74, 0.88, texture(detail, vec2(u * 1.35, v) / 220.0 + vec2(0.13, 0.52)).a) * oil_centre * (0.4 + 0.6 * big.b);
+		col *= 1.0 - oil * 0.10;
 		// Concrete: transverse joints and a steel expansion joint every 4 slabs.
 		// Joints are sawn grooves filled with sealant: thin, soft and worn in
 		// places, with each slab a slightly different tone, so they read as

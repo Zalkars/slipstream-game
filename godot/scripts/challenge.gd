@@ -10,12 +10,16 @@ const MAGIC_1 := 0x4C  # 'L'
 # adds wet grip, SLIP3 introduces separate seeded weather scheduling and
 # SLIP4 a livelier forecast-based weather schedule and quicker steering.
 # SLIP5 adds measured throttle recovery, full nitro, and signed ghost movement.
-const VERSION := 5
+# SLIP6 runs the simulation at a fixed rate instead of using render frames.
+# SLIP7 keeps lateral momentum between turns and supports full nitro by swipe.
+const VERSION := 7
+const SMOOTH_STEERING_VERSION := 7
+const FIXED_STEP_VERSION := 6
 const SIGNED_TRACE_VERSION := 5
 const WEATHER_VERSION := 3
 const LEGACY_VERSION := 1
-const PREFIX := "SLIP5-"
-const PREFIXES := [PREFIX, "SLIP4-", "SLIP3-", "SLIP2-", "SLIP1-"]
+const PREFIX := "SLIP7-"
+const PREFIXES := [PREFIX, "SLIP6-", "SLIP5-", "SLIP4-", "SLIP3-", "SLIP2-", "SLIP1-"]
 const WEATHER := preload("res://scripts/weather_schedule.gd")
 const BASE_STEP_MS := 200
 const MAX_SAMPLES := 900
@@ -24,6 +28,8 @@ const MAX_CODE_LENGTH := 16384
 const MAX_INPUT_LENGTH := MAX_CODE_LENGTH + 512
 const DAILY_REWARDS := [100, 200, 350]
 const DUEL_WIN_REWARD := 150
+const HYPERDRIVE_CRUISE_DISTANCE := 4250.0
+const HYPERDRIVE_DAILY_UPTIME := 0.75
 const RUSTORE_URL := "https://www.rustore.ru/catalog/app/com.slipstream.game"
 
 
@@ -353,10 +359,6 @@ static func daily_challenge(date_dict: Dictionary = {}) -> Dictionary:
 	var tod := float(tod_choices[rng.randi_range(0, tod_choices.size() - 1)])
 	var weather := WEATHER.pick(rng.randi_range(0, 99))
 	var car := Cars.get_car(car_idx)
-	var speed_k := float(car.top) / 1150.0
-	var bronze := int(round(6500.0 * speed_k / 500.0)) * 500
-	var silver := int(round(14500.0 * speed_k / 500.0)) * 500
-	var gold := int(round(26000.0 * speed_k / 500.0)) * 500
 	return {
 		"ok": true,
 		"type": "daily",
@@ -367,10 +369,19 @@ static func daily_challenge(date_dict: Dictionary = {}) -> Dictionary:
 		"weather": weather,
 		"weather_label": weather_label(weather),
 		"time_label": time_label(tod),
-		"bronze": bronze,
-		"silver": silver,
-		"gold": gold,
+		"bronze": _daily_target(car, 6500.0),
+		"silver": _daily_target(car, 14500.0),
+		"gold": _daily_target(car, 26000.0),
 	}
+
+
+static func _daily_target(car: Dictionary, base: float) -> int:
+	var target := base * float(car.top) / 1150.0
+	if car.perk_id == "hyperdrive":
+		# At cruising speed Hyperdrive starts around 4.25 km. Leave room for
+		# slowing down in traffic while accounting for its extra points.
+		target += maxf(0.0, target - HYPERDRIVE_CRUISE_DISTANCE) * HYPERDRIVE_DAILY_UPTIME
+	return roundi(target / 500.0) * 500
 
 
 static func format_share_message(data: Dictionary, code: String, is_rematch := false) -> String:

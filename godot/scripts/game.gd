@@ -38,6 +38,7 @@ const EVENT_BLACKOUT := 3
 const BLACKOUT_MIN_NIGHT := 0.5
 const BRAKE_MULT := 0.42
 const PHYSICS_VERSION := ChallengeCodec.VERSION
+const SIM_STEP := 1.0 / 120.0
 const MU_DRY := 1.0
 const MU_WET := 0.70
 const MU_PUDDLE := 0.50
@@ -135,6 +136,8 @@ var braking := false
 var lane := 1
 var player_x := 300.0
 var player_tilt := 0.0
+var _player_lateral_speed := 0.0
+var brake_response := preload("res://scripts/render/brake_response.gd").new()
 var cars: Array = []
 var items: Array = []
 var spawn_t := 0.8
@@ -158,6 +161,7 @@ var _drive_response := 1.0
 # Brake temperature, slipstream, weather, day/night and tutorial rewind.
 var brake_heat := 0.0
 var physics_version := PHYSICS_VERSION
+var _sim_time_left := 0.0
 var grip_mu := 1.0          # tyre grip under the player this tick
 var puddle_depth := 0.0     # 0..1 water depth under the player
 var aquaplane_t := 0.0      # seconds of aquaplaning left
@@ -182,9 +186,12 @@ var wetness := 0.0
 var wind := 0.15
 var lightning := 0.0
 var lightning_next := 9.0
-var thunder_delay := 0.0
+var _lightning_age := 0.25
+var _thunder_wait := 0.0
+var _thunder_delay := 0.0
 var lightning_bolt := PackedVector2Array()
-var lightning_branches: Array = []
+var lightning_branches: Array[PackedVector2Array] = []
+var lightning_scroll := 0.0
 var puddles: Array = []
 var rear_hazards: Array = []
 var tutorial_mode := false
@@ -361,6 +368,9 @@ func _ready() -> void:
 func _setup_render() -> void:
 	# Cars, scenery and items in this node's own _draw are lit objects.
 	light_mask = RenderStack.MASK_OBJECTS
+	var body_shading := ShaderMaterial.new()
+	body_shading.shader = preload("res://scripts/render/vehicle_shading.gdshader")
+	material = body_shading
 	render_stack = RenderStack.new()
 	add_child(render_stack)
 	render_stack.setup(self)
@@ -423,6 +433,9 @@ func _layout(size: Vector2 = Vector2.ZERO) -> void:
 		var kx := car_w / maxf(1.0, old_car_w)
 		var ky := car_h / maxf(1.0, old_car_h)
 		var dy := player_y - old_player_y
+		if not demo and physics_version >= ChallengeCodec.SMOOTH_STEERING_VERSION:
+			player_x = road_x + (player_x - old_road_x) * lane_w / old_lane_w
+			_player_lateral_speed *= lane_w / old_lane_w
 		for c in cars:
 			c.x = road_x + lane_w * clampf((float(c.x) - old_road_x) / old_lane_w, 0.0, float(LANES))
 			c.w = float(c.w) * kx
@@ -773,7 +786,8 @@ func _snap_challenge_weather(tod: float, w_state: int) -> void:
 	wind = clampf(0.12 + rain_amount * 0.42 + storm_amount * 0.72 + cloud_amount * 0.10, 0.0, 1.2)
 	weather_timer = 55.0
 	lightning = 0.0
-	thunder_delay = 0.0
+	_lightning_age = 0.25
+	_thunder_wait = 0.0
 	lightning_next = 7.0
 
 
@@ -797,6 +811,13 @@ func _restore_world_clock() -> void:
 
 func start_run(training := false) -> void:
 	_fx_emission_t = 0.0
+	_sim_time_left = 0.0
+	if contact_fx != null:
+		contact_fx.reset()
+	if weather_fx != null:
+		weather_fx.reset_road_spray()
+	if render_stack != null:
+		render_stack.road_buffer.clear_all()
 	reset_swipe()
 	_set_duel_art(str(challenge_config.get("type", "")) == "duel")
 	_layout()
@@ -855,6 +876,7 @@ func start_run(training := false) -> void:
 	_puddle_cd = 0.0
 	braking = false
 	brake_heat = 0.0
+	brake_response.reset()
 	overheated = false
 	slip = 0.0
 	grip_mu = 1.0
@@ -889,6 +911,7 @@ func start_run(training := false) -> void:
 	lane = 1
 	player_x = _lane_x(lane)
 	player_tilt = 0.0
+	_player_lateral_speed = 0.0
 	cars.clear()
 	items.clear()
 	particles.clear()
@@ -953,6 +976,7 @@ func start_demo() -> void:
 	_nitro_cooldown = 0.0
 	lane = 1
 	player_x = _lane_x(lane)
+	_player_lateral_speed = 0.0
 	crashed = false
 	running = false
 	demo = true
@@ -1134,17 +1158,15 @@ func _try_swipe(pos: Vector2) -> void:
 	var d := pos - swipe_start
 	var abs_x := absf(d.x)
 	var abs_y := absf(d.y)
-	if abs_x < 44.0 and abs_y < 44.0:
-		return
-	if abs_x > abs_y * 1.1:
+	if abs_x >= 30.0 and abs_x > abs_y * 1.1:
 		swipe_used = true
 		move_lane(1 if d.x > 0.0 else -1)
-	elif abs_y > abs_x * 1.1:
+	elif abs_y >= 44.0 and abs_y > abs_x * 1.1:
 		swipe_used = true
 		if d.y > 0.0:
 			set_braking(true)
 		else:
-			if tap_nitro(false):
+			if tap_nitro(physics_version >= ChallengeCodec.SMOOTH_STEERING_VERSION):
 				Sfx.boost_burst()
 
 
@@ -1172,20 +1194,37 @@ func spawn_tutorial_car(target_lane: int) -> void:
 # --- simulation -------------------------------------------------------------
 
 func _process(delta: float) -> void:
-	var raw := minf(delta, 0.05)
-	if rewinding:
-		if not paused:
-			_tick_rewind(raw)
-	elif not paused:
-		_tick(raw * time_scale)
+	_advance_simulation(minf(delta, 0.05))
 	_sx = 0.0
 	_sy = 0.0
 	if shake > 0.2:
 		_sx = randf_range(-shake, shake)
 		_sy = randf_range(-shake, shake)
+	update_sun()
+	var sun_side := Art.sun.normalized() * Art.sun_alpha * 0.27
+	(material as ShaderMaterial).set_shader_parameter("body_sun", Vector3(sun_side.x, sun_side.y, 0.19))
 	if render_stack != null:
 		render_stack.frame(delta)
 	queue_redraw()
+
+
+func _advance_simulation(dt: float) -> void:
+	if paused:
+		return
+	if demo or physics_version < ChallengeCodec.FIXED_STEP_VERSION:
+		_simulation_step(dt)
+		return
+	_sim_time_left += dt
+	while _sim_time_left + 0.000001 >= SIM_STEP:
+		_sim_time_left = maxf(0.0, _sim_time_left - SIM_STEP)
+		_simulation_step(SIM_STEP)
+
+
+func _simulation_step(dt: float) -> void:
+	if rewinding:
+		_tick_rewind(dt)
+	else:
+		_tick(dt * time_scale)
 
 
 func _coins_total() -> int:
@@ -1406,6 +1445,8 @@ func _snapshot_state() -> Dictionary:
 		"lane": lane,
 		"player_x": player_x,
 		"player_tilt": player_tilt,
+		"player_lateral_speed": _player_lateral_speed,
+		"brake_response": brake_response.snapshot(),
 		"cutin_window": _cutin_window,
 		"cutin_lane": _cutin_lane,
 		"braking": braking,
@@ -1458,6 +1499,8 @@ func _apply_snapshot(s: Dictionary) -> void:
 	lane = int(s.lane)
 	player_x = float(s.player_x)
 	player_tilt = float(s.player_tilt)
+	_player_lateral_speed = float(s.get("player_lateral_speed", 0.0))
+	brake_response.restore(s.get("brake_response", {}))
 	_cutin_window = float(s.get("cutin_window", 0.0))
 	_cutin_lane = int(s.get("cutin_lane", -1))
 	braking = bool(s.braking)
@@ -1558,6 +1601,7 @@ func _finish_rewind() -> void:
 	if closed_lane >= 0 and lane == closed_lane:
 		lane = 1 if closed_lane == 0 else LANES - 2
 		player_x = _lane_x(lane)
+		_player_lateral_speed = 0.0
 	for c in cars:
 		if absf(float(c.x) - player_x) < lane_w * 0.85:
 			if float(c.y) > player_y - 380.0 and float(c.y) < player_y + 160.0:
@@ -1609,16 +1653,21 @@ func _update_weather(dt: float) -> void:
 	var wind_k := clampf(wind * 0.85, 0.0, 1.1)
 	rain_vx = -(150.0 + 320.0 * wind_k + storm_amount * 120.0) * rain_gust
 	rain_vy = (380.0 + sim_speed * 0.30) * (1.0 + wind * 0.06)
+	if _lightning_age < 0.25:
+		_lightning_age += dt
+		# A short first flash, then a weaker return stroke along the same path.
+		var first := 1.0 - smoothstep(0.025, 0.095, _lightning_age)
+		var second := smoothstep(0.09, 0.108, _lightning_age) * (1.0 - smoothstep(0.12, 0.23, _lightning_age))
+		lightning = maxf(first, second * 0.32)
+	if _thunder_wait > 0.0:
+		_thunder_wait -= dt
+		if _thunder_wait <= 0.0:
+			Sfx.thunder(_thunder_delay)
 	if storm_amount > 0.28:
 		lightning_next -= dt * (0.5 + storm_amount)
 		if lightning_next <= 0.0:
 			_strike_lightning()
 			lightning_next = randf_range(4.0, 11.0)
-	if thunder_delay > 0.0:
-		thunder_delay -= dt
-		if thunder_delay <= 0.0 and Sfx.has_method("thunder"):
-			Sfx.thunder()
-	lightning = maxf(0.0, lightning - dt * 3.6)
 
 
 func uses_random_weather() -> bool:
@@ -1692,31 +1741,37 @@ func _weather_targets() -> Array:
 
 
 func _strike_lightning() -> void:
-	var x := randf_range(W * 0.12, W * 0.88)
-	var y := -40.0
-	var pts := PackedVector2Array([Vector2(x, y)])
-	var bottom := randf_range(360.0, 900.0)
-	while y < bottom:
-		x = clampf(x + randf_range(-46.0, 46.0), 10.0, W - 10.0)
-		y += randf_range(54.0, 118.0)
-		pts.append(Vector2(x, y))
-	lightning_bolt = pts
+	var side := -1.0 if randf() < 0.5 else 1.0
+	var shoulder := road_x if side < 0.0 else road_x + road_w
+	var ground := Vector2(shoulder + side * randf_range(28.0, 52.0), H * randf_range(0.26, 0.48))
+	var cloud := Vector2(ground.x - side * randf_range(105.0, 210.0), -H * randf_range(0.02, 0.08))
+	lightning_bolt = _lightning_path(cloud, ground, 4, 68.0)
 	lightning_branches.clear()
-	for i in range(randi_range(2, 4)):
-		if pts.size() < 3:
-			break
-		var root: Vector2 = pts[randi_range(1, pts.size() - 1)]
-		var b := PackedVector2Array([root])
-		var bx := root.x
-		var by := root.y
-		var steps := randi_range(2, 4)
-		for j in range(steps):
-			bx += randf_range(-70.0, 70.0)
-			by += randf_range(30.0, 72.0)
-			b.append(Vector2(clampf(bx, 0.0, W), by))
-		lightning_branches.append(b)
+	for i in range(3):
+		var root := lightning_bolt[randi_range(2, 4) + i * 3]
+		var tip := root + Vector2(side * randf_range(38.0, 115.0), randf_range(60.0, 155.0))
+		tip.y = minf(tip.y, ground.y - 18.0)
+		lightning_branches.append(_lightning_path(root, tip, 3, 22.0))
+		side = -side
+	lightning_scroll = scroll
+	_lightning_age = 0.0
 	lightning = 1.0
-	thunder_delay = randf_range(0.55, 1.7)
+	_thunder_delay = randf_range(0.55, 1.7)
+	_thunder_wait = _thunder_delay
+
+
+func _lightning_path(start: Vector2, end: Vector2, subdivisions: int, sway: float) -> PackedVector2Array:
+	var points := PackedVector2Array([start, end])
+	for level in range(subdivisions):
+		var path := PackedVector2Array([start])
+		for i in range(1, points.size()):
+			var mid := points[i - 1].lerp(points[i], randf_range(0.35, 0.65))
+			mid.x += randf_range(-sway, sway)
+			path.append(mid)
+			path.append(points[i])
+		points = path
+		sway *= 0.53
+	return points
 
 
 func _tick(dt: float) -> void:
@@ -1737,6 +1792,7 @@ func _tick(dt: float) -> void:
 		return
 
 	if not running:
+		brake_response.advance(dt, false, speed, 0.0, grip_mu, player_tilt)
 		_update_fx(dt)
 		return
 
@@ -1788,6 +1844,7 @@ func _tick(dt: float) -> void:
 		k = 5.5
 	elif boosting or slingshot_t > 0.0:
 		k = 5.2
+	var speed_before_braking := speed
 	if physics_version >= 2:
 		_update_grip(dt)
 		if braking and not overheated:
@@ -1801,6 +1858,8 @@ func _tick(dt: float) -> void:
 		speed = lerpf(speed, want, 1.0 - exp(-dt * k))
 	else:
 		speed = lerpf(speed, want, minf(1.0, dt * k))
+	brake_response.advance(dt, braking and not overheated, speed,
+		maxf(0.0, speed_before_braking - speed) / maxf(dt, 0.0001), grip_mu, player_tilt)
 
 	var cur_kmh := gauge_kmh(speed, base_speed, top_speed)
 	hyperdrive_active = (car_perk == "hyperdrive") and (cur_kmh >= 310) and not braking and not crashed and not tutorial_mode
@@ -1820,10 +1879,17 @@ func _tick(dt: float) -> void:
 			handle_k *= 0.5
 		if physics_version >= 4:
 			handle_k *= STEER_RESPONSE
-		player_x = lerpf(player_x, target_x, 1.0 - exp(-dt * handle_k))
 		var yaw := 0.0022 * (1.0 + (1.0 - grip_mu) * 1.6)
 		var yaw_max := 0.10 + (1.0 - grip_mu) * 0.08
-		player_tilt = lerpf(player_tilt, clampf((target_x - player_x) * yaw, -yaw_max, yaw_max), 1.0 - exp(-dt * 9.0 * (2.5 if time_scale < 0.5 else 1.0)))
+		var lean := 0.0
+		if physics_version >= ChallengeCodec.SMOOTH_STEERING_VERSION:
+			_move_player_laterally(target_x, handle_k, dt)
+			yaw_max *= 1.22
+			lean = _player_lateral_speed / handle_k * yaw * 1.22
+		else:
+			player_x = lerpf(player_x, target_x, 1.0 - exp(-dt * handle_k))
+			lean = (target_x - player_x) * yaw
+		player_tilt = lerpf(player_tilt, clampf(lean, -yaw_max, yaw_max), 1.0 - exp(-dt * 9.0 * (2.5 if time_scale < 0.5 else 1.0)))
 	else:
 		player_x = lerpf(player_x, target_x, minf(1.0, dt * handle_k))
 		player_tilt = lerpf(player_tilt, clampf((target_x - player_x) * 0.0022, -0.10, 0.10), minf(1.0, dt * 9.0 * (2.5 if time_scale < 0.5 else 1.0)))
@@ -1874,6 +1940,21 @@ func _tick(dt: float) -> void:
 	hud_changed.emit(int(score), gauge_kmh(speed, base_speed, top_speed), nitro, combo, _coins_total(), boosting)
 	status_changed.emit(slip, brake_heat, overheated)
 	_emit_challenge_hud()
+
+
+# A critically damped turn carries the current velocity into a new target.
+# A second turn can extend the same movement across the intermediate lane.
+func _move_player_laterally(target_x: float, response: float, dt: float) -> void:
+	var rate := response * 1.9
+	var offset := player_x - target_x
+	var change := (_player_lateral_speed + rate * offset) * dt
+	var decay := exp(-rate * dt)
+	player_x = target_x + (offset + change) * decay
+	_player_lateral_speed = (_player_lateral_speed - rate * change) * decay
+	var edge := clampf(player_x, _lane_x(0), _lane_x(LANES - 1))
+	if player_x != edge:
+		player_x = edge
+		_player_lateral_speed = 0.0
 
 
 # --- tyre grip (physics version 2) ---------------------------------------------
@@ -2350,16 +2431,7 @@ func _update_fx(dt: float) -> void:
 
 
 func _emit_driving_particles() -> void:
-	if braking and not overheated and running and not crashed and speed > 180.0 and randf() < 0.40:
-		for side in [-1, 1]:
-			particles.append({
-				"p": Vector2(player_x + float(side) * car_w * 0.31, player_y + car_h * 0.36),
-				"v": Vector2(randf_range(-16.0, 16.0), randf_range(30.0, 90.0)),
-				"life": randf_range(0.24, 0.48),
-				"max": 0.48,
-				"col": Color(0.88, 0.90, 0.92, 0.42),
-				"size": randf_range(3.5, 7.5),
-			})
+	# Brake rubber dust belongs to ContactFx and only the initial hard bite.
 	if overheated and running and randf() < 0.55:
 		for side in [-1, 1]:
 			particles.append({
@@ -2398,6 +2470,10 @@ func can_revive() -> bool:
 	if not crashed or running or rewinding or demo or tutorial_mode:
 		return false
 	return _revive_eligible and not _revive_used and challenge_config.is_empty() and not rewind_frames.is_empty()
+
+
+func used_ad_revive() -> bool:
+	return _revive_used
 
 
 # Same rewind and invulnerability as the Chrono-Shield, from the crash state.
@@ -3014,7 +3090,6 @@ func build_challenge_payload(player_name: String) -> Dictionary:
 
 func _draw() -> void:
 	var t_draw := Time.get_ticks_usec()
-	update_sun()
 	draw_set_transform(Vector2(_sx, _sy))
 
 	_draw_rails()
@@ -3328,7 +3403,7 @@ func _paint_cone_reflectors(ci: CanvasItem) -> void:
 			continue
 		var beam := 0.0
 		if running and not demo:
-			var local := (pos - Vector2(player_x, player_y)).rotated(-player_tilt)
+			var local := (pos - player_visual_position()).rotated(-player_visual_rotation())
 			var forward := -local.y - car_h * 0.40
 			var width := 35.0 + forward * 0.22
 			if forward > 0.0:
@@ -3382,6 +3457,7 @@ func _draw_cars() -> void:
 		var sprite := _race_sprite(c)
 		if sprite.is_empty():
 			Art.traffic(self, center, float(c.w), float(c.h), int(c.get("kind", 0)), c.color, {
+				"ground_shadow": false,
 				"stripe": bool(c.get("stripe", false)),
 				"wing": bool(c.get("wing", false)),
 				"rails": bool(c.get("rails", false)),
@@ -3396,7 +3472,6 @@ func _draw_cars() -> void:
 				"accent": c.get("accent", Color(0.86, 0.27, 0.22)),
 			})
 		else:
-			_draw_vehicle_shadow(center, float(c.w), float(c.h), ram_rot)
 			race_art.draw(self, center, float(c.w), float(c.h), sprite)
 		# Stop lights and indicators are light sources: see render/lighting.gd.
 		if ram_rot != 0.0:
@@ -3405,8 +3480,16 @@ func _draw_cars() -> void:
 		_draw_player()
 
 
+func player_visual_position() -> Vector2:
+	return Vector2(player_x, player_y) + brake_response.offset * Vector2(car_w, car_h)
+
+
+func player_visual_rotation() -> float:
+	return player_tilt + brake_response.yaw
+
+
 func _draw_player() -> void:
-	draw_set_transform(Vector2(player_x + _sx, player_y + _sy), player_tilt)
+	draw_set_transform(player_visual_position() + Vector2(_sx, _sy), player_visual_rotation())
 	if _rewind_invuln > 0.0 and fposmod(t * 14.0, 1.0) < 0.35:
 		draw_arc(Vector2.ZERO, car_h * 0.56, 0.0, TAU, 36, Color(0.45, 0.90, 1.0, 0.55), 3.0, true)
 	if hyperdrive_active:
@@ -3435,6 +3518,7 @@ func _draw_player() -> void:
 	var sprite := _race_sprite(_player_art)
 	if sprite.is_empty():
 		Art.car(self, Vector2.ZERO, car_w, car_h, player_color, {
+			"ground_shadow": false,
 			"player": true,
 			"stripe": player_stripe,
 			"wing": player_wing,
@@ -3445,7 +3529,6 @@ func _draw_player() -> void:
 			"light": get_light_factor(),
 		})
 	else:
-		_draw_vehicle_shadow(Vector2.ZERO, car_w, car_h, player_tilt)
 		race_art.draw(self, Vector2.ZERO, car_w, car_h, sprite)
 		# Stop lights come from render/lighting.gd; brake-disc heat stays here.
 		if brake_heat > 0.35:
@@ -3465,14 +3548,6 @@ func _race_sprite(car: Dictionary) -> Dictionary:
 		car["_race_sprite"] = race_art.take(car)
 	return car["_race_sprite"]
 
-
-func _draw_vehicle_shadow(center: Vector2, w: float, h: float, rot := 0.0) -> void:
-	_glow(center + Vector2(0.0, h * 0.02), w * 0.80,
-		Color(0.0, 0.0, 0.0, 0.24), Vector2(0.62, 1.02))
-	if Art.sun_alpha > 0.01:
-		# The body is about a fifth of its length tall; draw space is rotated.
-		var off := Art.sun_offset(h * 0.13).rotated(-rot)
-		_glow(center + off, w * 0.82, Color(0.0, 0.0, 0.0, 0.20 * Art.sun_alpha), Vector2(0.64, 1.02))
 
 # Distance haze, sunset wash and vignette. Drawn on the unshaded FX overlay
 # (render/render_stack.gd), pre-tinted by the ambient light, so these large
@@ -3633,7 +3708,7 @@ func _draw_road_event_under() -> void:
 		if y1 > y0:
 			var lx := road_x + float(closed_lane) * lane_w
 			# The closed lane is milled down: darker, with fine machine grooves.
-			draw_rect(Rect2(lx + 4.0, y0, lane_w - 8.0, y1 - y0), Color(0.10, 0.09, 0.08, 0.22))
+			draw_rect(Rect2(lx + 4.0, y0, lane_w - 8.0, y1 - y0), Color(0.10, 0.09, 0.08, 0.12))
 			var gy := tail_y + ceilf((y0 - tail_y) / 9.0) * 9.0
 			while gy < y1:
 				draw_line(Vector2(lx + 8.0, gy), Vector2(lx + lane_w - 8.0, gy), Color(0.0, 0.0, 0.0, 0.10), 1.0)

@@ -9,9 +9,11 @@ extends Node2D
 #   z -15 decals      road buffer (tyre marks, scorches)     lit, mask 1
 #   z -14 puddles     puddle water                           lit, mask 1
 #   z -12 road glow   wet reflections of every lamp          unshaded, add
+#   z  -3 shadows     contact and sun shadows under vehicles  unshaded
 #   z   0 Game._draw  rails, scenery, cars, items, events    lit, mask 2
 #   z   2 fixtures    lamp housings above their light pools ambient only
 #   z   4 particles   spray, smoke, debris                   lit, mask 4
+#   z   5 tyre smoke  density buffer + lit composite pass     own scattering
 #   z   8 emissive    lamps, light trails, sparks            unshaded, add
 #   z   9 air         falling rain                           lit, mask 4
 #   CanvasLayer 1     fog, bloom, lightning, screen drops, haze
@@ -44,6 +46,7 @@ var road_strips: Array = []
 var decal_layer: DrawLayer
 var puddle_layer: DrawLayer
 var road_glow_layer: DrawLayer
+var vehicle_shadow_layer: VehicleShadows
 var duel_ghost_layer: DrawLayer
 var fixture_layer: DrawLayer
 var particle_layer: DrawLayer
@@ -91,6 +94,10 @@ func setup(p_game) -> void:
 	puddle_layer = _layer("Puddles", -14, _paint_list.bind(puddle_painters), MASK_ROAD)
 	road_glow_layer = _layer("RoadGlow", -12, _paint_list.bind(road_glow_painters), MASK_ROAD)
 	road_glow_layer.material = DrawLayer.unshaded_material(CanvasItemMaterial.BLEND_MODE_ADD)
+	vehicle_shadow_layer = VehicleShadows.new()
+	add_child(vehicle_shadow_layer)
+	vehicle_shadow_layer.setup(game)
+	add_system(vehicle_shadow_layer)
 	duel_ghost_layer = _layer("DuelGhost", -1, game.paint_duel_ghost, 0)
 	duel_ghost_layer.material = DrawLayer.unshaded_material()
 	fixture_layer = _layer("StreetFixtures", 2, game.paint_street_fixtures, 0)

@@ -326,7 +326,7 @@ static func car(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 	if cal_str != "":
 		caliper = Color(cal_str)
 
-	if details:
+	if details and bool(opts.get("ground_shadow", true)):
 		soft_shadow(ci, r, w * 0.22, 0.30)
 
 	# wheels (behind the body), each with a fender socket and a readable rim
@@ -769,7 +769,8 @@ static func car(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 static func truck(ci: CanvasItem, center: Vector2, w: float, h: float, cab: Color, trailer: Color, opts := {}) -> void:
 	var r := Rect2(center.x - w * 0.5, center.y - h * 0.5, w, h)
 	var dark := Color(0.075, 0.082, 0.09)
-	soft_shadow(ci, r, w * 0.12, 0.32)
+	if bool(opts.get("ground_shadow", true)):
+		soft_shadow(ci, r, w * 0.12, 0.32)
 
 	var ww := w * 0.14
 	var wh := h * 0.10
@@ -811,7 +812,8 @@ static func van(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 	var dark := Color(0.075, 0.082, 0.09)
 	var glass := Color(0.105, 0.145, 0.185)
 	var edge := body.lightened(0.22) if body.v < 0.3 else body.darkened(0.38)
-	soft_shadow(ci, r, w * 0.16, 0.30)
+	if bool(_opts.get("ground_shadow", true)):
+		soft_shadow(ci, r, w * 0.16, 0.30)
 
 	var ww := w * 0.15
 	var wh := h * 0.095
@@ -869,7 +871,8 @@ static func bus(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 	var dark := Color(0.075, 0.082, 0.09)
 	var glass := Color(0.105, 0.145, 0.185)
 	var edge := body.lightened(0.22) if body.v < 0.3 else body.darkened(0.38)
-	soft_shadow(ci, r, w * 0.12, 0.34)
+	if bool(opts.get("ground_shadow", true)):
+		soft_shadow(ci, r, w * 0.12, 0.34)
 
 	# three axles
 	var ww := w * 0.13
@@ -918,7 +921,8 @@ static func pickup(ci: CanvasItem, center: Vector2, w: float, h: float, body: Co
 	var dark := Color(0.075, 0.082, 0.09)
 	var glass := Color(0.105, 0.145, 0.185)
 	var edge := body.lightened(0.22) if body.v < 0.3 else body.darkened(0.38)
-	soft_shadow(ci, r, w * 0.20, 0.30)
+	if bool(opts.get("ground_shadow", true)):
+		soft_shadow(ci, r, w * 0.20, 0.30)
 
 	var ww := w * 0.155
 	var wh := h * 0.125

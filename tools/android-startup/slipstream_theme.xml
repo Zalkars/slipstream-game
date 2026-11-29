@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The bitmap launcher background is not a colour-valued splash attribute.
+         Override both the AndroidX and Android 12+ attributes explicitly. -->
+    <style name="SlipstreamSplashTheme" parent="GodotAppSplashTheme">
+        <item name="windowSplashScreenBackground">#0a0c10</item>
+        <item name="android:windowSplashScreenBackground">#0a0c10</item>
+        <item name="android:windowBackground">#0a0c10</item>
+        <item name="android:statusBarColor">#0a0c10</item>
+        <item name="android:navigationBarColor">#0a0c10</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

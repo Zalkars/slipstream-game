@@ -220,6 +220,7 @@ func check_main_banner_and_revive() -> void:
 	# Accept: the ad plays, the car rewinds and races on, once per run.
 	main._start_solo_game()
 	var coins2: int = main.coins
+	var prior_replay: String = main.last_challenge_code
 	_crash(main)
 	check(main.revive_open, "The loaded ad is offered again in a new run")
 	main._accept_revive()
@@ -241,6 +242,8 @@ func check_main_banner_and_revive() -> void:
 	main.game._rewind_invuln = 0.0
 	_crash(main)
 	check(not main.revive_open and main.coins > coins2, "Revive is offered only once per run")
+	check(main.game.ghost_rec.size() > 1 and not main._last_run_shareable and main.last_challenge_code == prior_replay,
+		"A rewarded revive cannot be shared as a friend duel")
 
 	# Ad closed without the reward: the run finishes.
 	main._start_solo_game()

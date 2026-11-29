@@ -96,10 +96,10 @@ func update(dt: float) -> void:
 	level_db = lerpf(level_db, _level_target, minf(1.0, dt * 2.5))
 	var heavy := _smooth(0.35, 0.9, rain)
 	var light := clampf(rain * 2.4, 0.0, 1.0) * (1.0 - heavy * 0.55)
-	_bed("rain_light", -6.0 + _db(light), dt)
-	_bed("rain_heavy", -5.0 + _db(heavy), dt)
-	_bed("rain_roof", -9.0 + _db(clampf(rain * 1.5, 0.0, 1.0)), dt)
-	_bed("storm", -6.0 + _db(storm), dt)
+	_bed("rain_light", -10.0 + _db(light), dt)
+	_bed("rain_heavy", -9.0 + _db(heavy), dt)
+	_bed("rain_roof", -14.0 + _db(clampf(rain * 1.5, 0.0, 1.0)), dt)
+	_bed("storm", -12.0 + _db(storm), dt)
 	var w := _smooth(0.12, 1.05, wind)
 	_bed("wind", -10.0 + _db(clampf(w + storm * 0.3, 0.0, 1.0)), dt, 0.92 + w * 0.12)
 	# Birds: strongest around dawn (tod ~0.86..0.15), present by day, gone at
@@ -112,8 +112,8 @@ func update(dt: float) -> void:
 	_bed("city_hum", -19.0 + _db((1.0 - night) * 0.8 + 0.2), dt)
 	_bed("underpass", -9.0 + _db(overhead), dt)
 	# Fog muffles the world and the ambience; overhead structures echo.
-	var cut := lerpf(20000.0, 1300.0, pow(clampf(fog, 0.0, 1.0), 0.7))
-	var wet := 0.22 * fog + 0.38 * overhead
+	var cut := lerpf(20000.0, 14500.0, clampf(fog, 0.0, 1.0))
+	var wet := 0.035 * fog + 0.30 * overhead
 	_space_cut = lerpf(_space_cut, cut, minf(1.0, dt * 2.0))
 	_space_wet = lerpf(_space_wet, wet, minf(1.0, dt * 4.0))
 	BUSES.set_space("Ambient", _space_cut, _space_wet * 0.6, 0.6 + fog * 0.3)

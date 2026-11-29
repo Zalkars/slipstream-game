@@ -6,6 +6,7 @@ extends RefCounted
 #   ├─ Music
 #   └─ SFX                      (the player's "Sound" switch and slider)
 #      ├─ Engine                own car: engine, tyres, brakes, nitro
+#      ├─ Tyres                 brake friction / tyre slip, never fog-filtered
 #      ├─ World                 traffic, impacts, road features; LPF + reverb
 #      │                        for fog and bridges/underpasses
 #      ├─ Ambient               rain, wind, birds, city; LPF + reverb (fog)
@@ -15,6 +16,7 @@ const LAYOUT := [
 	["SFX", "Master", 0.0],
 	["Music", "Master", 0.0],
 	["Engine", "SFX", 0.0],
+	["Tyres", "SFX", 1.5],
 	["World", "SFX", -1.5],
 	["Ambient", "SFX", -3.0],
 	["UI", "SFX", -2.0],
@@ -47,11 +49,11 @@ static func _master_chain() -> void:
 	if AudioServer.get_bus_effect_count(m) > 0:
 		return
 	var comp := AudioEffectCompressor.new()
-	comp.threshold = -14.0
-	comp.ratio = 3.0
-	comp.attack_us = 8000.0
-	comp.release_ms = 180.0
-	comp.gain = 1.5
+	comp.threshold = -8.0
+	comp.ratio = 1.8
+	comp.attack_us = 12000.0
+	comp.release_ms = 110.0
+	comp.gain = 1.0
 	AudioServer.add_bus_effect(m, comp)
 	var lim: AudioEffect
 	if ClassDB.class_exists("AudioEffectHardLimiter"):

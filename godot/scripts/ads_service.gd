@@ -174,11 +174,13 @@ func banner_height_in(viewport: Viewport) -> float:
 static func px_to_design(viewport: Viewport, pixels: int) -> float:
 	if pixels <= 0 or viewport == null:
 		return 0.0
-	var ratio := 1.0
 	var window := DisplayServer.window_get_size()
-	if OS.has_feature("mobile") and window.y > 0:
-		ratio = viewport.get_visible_rect().size.y / float(window.y)
-	return float(pixels) * ratio
+	if OS.has_feature("mobile") and window.x > 0 and window.y > 0:
+		var design := viewport.get_visible_rect().size
+		var scale := minf(window.x / design.x, window.y / design.y)
+		var top_inset := (window.y - design.y * scale) * 0.5
+		return maxf(0.0, float(pixels) - top_inset) / scale
+	return float(pixels)
 
 
 func _on_banner_height(slot_name: String, height: int) -> void:

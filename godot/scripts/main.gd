@@ -11,6 +11,7 @@ const GarageSkin = preload("res://scripts/garage_skin.gd")
 const GarageCarousel = preload("res://scripts/garage_carousel.gd")
 const GaragePerkDemo = preload("res://scripts/garage_perk_demo.gd")
 const GARAGE_THUMBNAILS := preload("res://art/garage/cars.webp")
+const BrandMark = preload("res://scripts/startup/logo_mark.gd")
 
 var game: Game
 var ui: CanvasLayer
@@ -69,7 +70,12 @@ var _keyboard_brakes: Dictionary = {}
 
 var menu_best: Label
 var menu_car: Label
+var menu_car_info: Label
+var menu_car_thumb: TextureRect
+var menu_garage_sub: Label
 var menu_coins: Label
+var _menu_intro: Array[Control] = []
+var _menu_intro_tween: Tween
 
 var _garage_skin: GarageSkin
 var garage_coins: Label
@@ -94,6 +100,10 @@ var g_slots: Array[Button] = []
 var g_catalog_slots: Array[Button] = []
 var g_slot_status: Array[Label] = []
 var g_catalog_status: Array[Label] = []
+var g_slot_coins: Array[Control] = []
+var g_catalog_coins: Array[Control] = []
+var g_perk_summary: Label
+var g_desc: Label
 var g_vals: Array = []
 var g_bars: Array = []
 var g_perk_title: Label
@@ -229,20 +239,28 @@ var race_banner_top := 0.0
 const TUTORIAL_PANEL_Y := 216.0
 
 
+signal startup_ready
+var stagger_startup := false
+
+
 func _ready() -> void:
+	if stagger_startup:
+		set_process(false)
+		set_process_input(false)
 	_load()
 	if Engine.has_singleton("SlipstreamChallenges"):
 		_native_challenges = Engine.get_singleton("SlipstreamChallenges")
 		_native_challenges.connect("replay_share_failed", _on_replay_share_failed, CONNECT_DEFERRED)
 	Engine.max_fps = fps_limit
 	_setup_fonts()
+	if stagger_startup:
+		await get_tree().process_frame
 	game = Game.new()
 	game.name = "Game"
 	game.use_3d_cars = cars_3d
 	game.gfx_level = _gfx_effective_level()
 	game.gfx_target_fps = fps_limit
 	add_child(game)
-	_gfx_maybe_benchmark()
 	game.hud_changed.connect(_on_hud)
 	game.run_ended.connect(_on_crashed)
 	game.near_miss.connect(_on_near)
@@ -258,6 +276,8 @@ func _ready() -> void:
 	game.road_event_banner.connect(_show_event_banner)
 	game.duel_milestone.connect(_on_duel_milestone)
 	game.challenge_hud_changed.connect(_on_challenge_hud)
+	if stagger_startup:
+		await get_tree().process_frame
 
 	ui = CanvasLayer.new()
 	ui.layer = 5
@@ -266,6 +286,8 @@ func _ready() -> void:
 	_build_menu()
 	_build_hud()
 	_build_garage()
+	if stagger_startup:
+		await get_tree().process_frame
 	_build_settings()
 	_build_how()
 	_build_pause()
@@ -303,6 +325,10 @@ func _ready() -> void:
 	if "--qa-scene" in OS.get_cmdline_user_args():
 		_shots = true
 		_qa_scene_seq()
+	if stagger_startup:
+		set_process(true)
+		set_process_input(true)
+	startup_ready.emit()
 
 
 func _process(delta: float) -> void:
@@ -526,6 +552,8 @@ func show_menu() -> void:
 	Sfx.set_paused(false)
 	Sfx.play_music()
 	_update_all_labels()
+	_animate_menu_in()
+	_gfx_maybe_benchmark()
 
 
 func show_garage() -> void:
@@ -602,10 +630,9 @@ func _start_solo_game() -> void:
 func start_game(force_tutorial := false) -> void:
 	_run_id += 1
 	_close_revive()
-	var bench := get_node_or_null("GfxBenchmark")
-	if bench != null:
-		bench.cancel()
-		gfx_benchmarking = false
+	if gfx_benchmarking:
+		_gfx_benchmark_pending = true
+		_gfx_cancel_benchmark()
 	var known_banner := AdsService.known_banner_height()
 	race_banner_on = known_banner > 0
 	race_banner_top = AdsService.px_to_design(get_viewport(), known_banner) if race_banner_on else 0.0
@@ -1106,7 +1133,7 @@ func _settle_run(score: int, dist: int, near: int, run_coins: int, was_tutorial 
 			mode_banner_txt = "ВЫЗОВ ДНЯ · ДО БРОНЗЫ %s ОЧК." % _fmt(maxi(0, targets[0] - score))
 			mode_banner_col = dim_col
 
-	_last_run_shareable = not was_tutorial and game != null and game.ghost_rec.size() > 1 and score > 0
+	_last_run_shareable = not was_tutorial and game != null and not game.used_ad_revive() and game.ghost_rec.size() > 1 and score > 0
 	if _last_run_shareable:
 		var payload := game.build_challenge_payload(player_name)
 		payload.score = score
@@ -1429,22 +1456,26 @@ func _vgrad(top: Color, mid: Color, bottom: Color) -> TextureRect:
 	return tr
 
 
-func _btn_sb(col: Color, primary: bool) -> StyleBoxFlat:
+const BUTTON_LIP := 5
+
+
+# A raised key: the darker bottom lip shrinks while pressed, so the face
+# visibly sinks under the finger together with the PressFx scale.
+func _btn_sb(col: Color, primary: bool, pressed := false, radius := 18) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = col
-	sb.set_corner_radius_all(15)
-	sb.border_width_left = 1
-	sb.border_width_right = 1
-	sb.border_width_top = 1
-	sb.border_width_bottom = 1
-	sb.border_color = Color(1.0, 1.0, 1.0, 0.16) if primary else Color(0.30, 0.34, 0.38, 1.0)
+	sb.anti_aliasing = true
+	sb.set_corner_radius_all(radius)
+	var lip := 2 if pressed else BUTTON_LIP
+	sb.border_width_bottom = lip
+	sb.border_color = col.darkened(0.42) if primary else Color(0.015, 0.02, 0.025, 0.92)
 	sb.content_margin_left = 24
 	sb.content_margin_right = 24
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 10
-	sb.shadow_color = Color(0.45, 0.10, 0.07, 0.28) if primary else Color(0.0, 0.0, 0.0, 0.28)
-	sb.shadow_size = 9
-	sb.shadow_offset = Vector2(0, 4)
+	sb.content_margin_top = 8 + BUTTON_LIP - lip
+	sb.content_margin_bottom = 8
+	sb.shadow_color = Color(col.darkened(0.3), 0.38) if primary else Color(0.0, 0.0, 0.0, 0.34)
+	sb.shadow_size = 4 if pressed else 12
+	sb.shadow_offset = Vector2(0, 2 if pressed else 6)
 	return sb
 
 
@@ -1463,10 +1494,11 @@ func _button(txt: String, primary := false) -> Button:
 	var bg := accent if primary else Color(0.14, 0.16, 0.18)
 	b.add_theme_stylebox_override("normal", _btn_sb(bg, primary))
 	b.add_theme_stylebox_override("hover", _btn_sb(bg.lightened(0.09), primary))
-	b.add_theme_stylebox_override("pressed", _btn_sb(bg.darkened(0.15), primary))
+	b.add_theme_stylebox_override("pressed", _btn_sb(bg.darkened(0.15), primary, true))
 	b.add_theme_stylebox_override("disabled", _btn_sb(bg.darkened(0.42), primary))
 	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	b.pressed.connect(func(): Sfx.click())
+	UiKit.press_fx(b)
 	return b
 
 
@@ -1483,6 +1515,7 @@ func _text_button(txt: String) -> Button:
 	b.add_theme_color_override("font_pressed_color", Color(0.8, 0.82, 0.84))
 	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	b.pressed.connect(func(): Sfx.click())
+	UiKit.press_fx(b, 14.0)
 	return b
 
 
@@ -1606,99 +1639,294 @@ func _build_menu() -> void:
 	_full(menu)
 	menu.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(menu)
+	_menu_intro.clear()
 
 	menu.add_child(_vgrad(
-		Color(0.03, 0.035, 0.04, 0.74),
-		Color(0.03, 0.035, 0.04, 0.20),
-		Color(0.03, 0.035, 0.04, 0.92)
+		Color(0.025, 0.03, 0.04, 0.86),
+		Color(0.03, 0.035, 0.04, 0.14),
+		Color(0.018, 0.022, 0.028, 0.95)
 	))
 
-	menu_coins = _coin_chip(menu, 430.0, 46.0, 246.0)
+	var top := HBoxContainer.new()
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_place(top, 32, 34, 656, 70)
+	menu.add_child(top)
+	menu_best = _label("0", 27, ink, font_bold)
+	top.add_child(_menu_chip(UiKit.Glyph.new("trophy", amber, 30), "РЕКОРД", menu_best))
+	var top_gap := Control.new()
+	top_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(top_gap)
+	var coin := CoinIcon.new()
+	coin.custom_minimum_size = Vector2(38, 38)
+	menu_coins = _label("0", 31, Color("#ffd36b"), font_bold)
+	top.add_child(_menu_chip(coin, "", menu_coins))
+	_menu_intro.append(top)
 
-	var tag := _label("А Р К А Д Н Ы Е   Г О Н К И", 21, accent, font_bold, HORIZONTAL_ALIGNMENT_CENTER)
-	_place(tag, 60, 230, 600, 30)
-	menu.add_child(tag)
+	var brand_mark := BrandMark.new()
+	brand_mark.name = "BrandMark"
+	_place(brand_mark, 240, 118, 240, 240)
+	menu.add_child(brand_mark)
+	_menu_intro.append(brand_mark)
 
-	var title := _label("SLIPSTREAM", 74, Color("#f5f2ea"), font_num, HORIZONTAL_ALIGNMENT_CENTER)
-	title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.45))
+	var title := _label("SLIPSTREAM", 64, Color("#f5f2ea"), font_num, HORIZONTAL_ALIGNMENT_CENTER)
+	title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.5))
 	title.add_theme_constant_override("shadow_offset_x", 0)
-	title.add_theme_constant_override("shadow_offset_y", 3)
-	title.add_theme_constant_override("shadow_outline_size", 6)
-	_place(title, 20, 266, 680, 108)
+	title.add_theme_constant_override("shadow_offset_y", 4)
+	title.add_theme_constant_override("shadow_outline_size", 8)
+	_place(title, 20, 348, 680, 80)
 	menu.add_child(title)
+	_menu_intro.append(title)
 
-	var bar := ColorRect.new()
-	bar.color = accent
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_place(bar, 310, 388, 100, 5)
-	menu.add_child(bar)
+	var spaced := FontVariation.new()
+	spaced.base_font = font_bold
+	spaced.spacing_glyph = 5
+	var tag := _label("АРКАДНЫЕ ГОНКИ В ПОТОКЕ", 20, Color("#ff6a5c"), spaced, HORIZONTAL_ALIGNMENT_CENTER)
+	_place(tag, 40, 428, 640, 30)
+	menu.add_child(tag)
+	_menu_intro.append(tag)
 
-	var sub := _label("РЕАЛИСТИЧНЫЙ ТРАФИК · v" + version, 22, Color(0.76, 0.79, 0.79), font_ui, HORIZONTAL_ALIGNMENT_CENTER)
-	_place(sub, 60, 406, 600, 30)
-	menu.add_child(sub)
+	var car_card := _menu_car_card()
+	_place_bottom(car_card, 36, 484, 648, 108)
+	menu.add_child(car_card)
+	_menu_intro.append(car_card)
 
-	menu_car = _label("", 20, amber, font_bold, HORIZONTAL_ALIGNMENT_CENTER)
-	_place(menu_car, 60, 442, 600, 28)
-	menu.add_child(menu_car)
+	var play := _menu_play_button()
+	_place_bottom(play, 36, 344, 648, 122)
+	menu.add_child(play)
+	_menu_intro.append(play)
 
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.anchor_left = 0.0
-	vb.anchor_right = 0.0
-	vb.anchor_top = 1.0
-	vb.anchor_bottom = 1.0
-	vb.offset_left = 70
-	vb.offset_right = 650
-	vb.offset_top = -530
-	vb.offset_bottom = -52
-	menu.add_child(vb)
+	var tiles := [
+		["ГАРАЖ", "", "garage", amber, show_garage],
+		["ВЫЗОВЫ", "Дуэли и вызов дня", "flag", Color("#7fe9ff"), show_challenges],
+		["НАСТРОЙКИ", "Звук и управление", "gear", Color("#b9c4d0"), func(): _show_settings(false)],
+		["КАК ИГРАТЬ", "Правила и обучение", "help", Color("#8ee6a8"), _show_how],
+	]
+	for i in tiles.size():
+		var spec: Array = tiles[i]
+		var sub_label := _label(spec[1], 18, dim_col, font_ui)
+		var tile := _menu_tile(spec[0], sub_label, spec[2], spec[3])
+		if i == 0:
+			menu_garage_sub = sub_label
+		tile.pressed.connect(spec[4])
+		_place_bottom(tile, 36 + (i % 2) * 332, 200 - floori(i / 2.0) * 140, 316, 124)
+		menu.add_child(tile)
+		_menu_intro.append(tile)
 
-	var play := _button("ПОЕХАЛИ", true)
-	play.custom_minimum_size = Vector2(0, 86)
+	var ver := _label("v" + version, 16, Color(0.44, 0.48, 0.50), font_ui, HORIZONTAL_ALIGNMENT_CENTER)
+	_place_bottom(ver, 60, 22, 600, 26)
+	menu.add_child(ver)
+
+
+func _glass_style(radius: int, alpha := 0.78) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.055, 0.064, 0.078, alpha)
+	sb.anti_aliasing = true
+	sb.set_corner_radius_all(radius)
+	sb.set_border_width_all(1)
+	sb.border_color = Color(1, 1, 1, 0.10)
+	return sb
+
+
+func _menu_chip(icon: Control, caption: String, value: Label) -> PanelContainer:
+	var chip := PanelContainer.new()
+	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var sb := _glass_style(34, 0.72)
+	sb.content_margin_left = 14
+	sb.content_margin_right = 22
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	chip.add_theme_stylebox_override("panel", sb)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 10)
+	chip.add_child(row)
+	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(icon)
+	if caption.is_empty():
+		row.add_child(value)
+		return chip
+	var column := VBoxContainer.new()
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", -6)
+	row.add_child(column)
+	column.add_child(_label(caption, 15, dim_col, font_bold))
+	column.add_child(value)
+	return chip
+
+
+func _menu_badge(glyph: String, tint: Color, side: float) -> PanelContainer:
+	var badge := PanelContainer.new()
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.custom_minimum_size = Vector2(side, side)
+	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(tint, 0.15)
+	sb.border_color = Color(tint, 0.38)
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(int(side * 0.5))
+	sb.anti_aliasing = true
+	badge.add_theme_stylebox_override("panel", sb)
+	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.add_child(center)
+	center.add_child(UiKit.Glyph.new(glyph, tint, side * 0.56))
+	return badge
+
+
+func _menu_tile(title: String, sub: Label, glyph: String, tint: Color) -> Button:
+	var tile := _button("", false)
+	tile.tooltip_text = title.capitalize()
+	var face := Color(0.07, 0.08, 0.095, 0.90)
+	tile.add_theme_stylebox_override("normal", _btn_sb(face, false, false, 24))
+	tile.add_theme_stylebox_override("hover", _btn_sb(face.lightened(0.06), false, false, 24))
+	tile.add_theme_stylebox_override("pressed", _btn_sb(face.lightened(0.04), false, true, 24))
+	(tile.get_meta("press_fx") as UiKit.PressFx).corner = 24.0
+	(tile.get_meta("press_fx") as UiKit.PressFx).ripple_color = Color(tint, 0.22)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 14)
+	_full(row)
+	row.offset_left = 18
+	row.offset_right = -12
+	row.offset_bottom = -BUTTON_LIP
+	tile.add_child(row)
+	row.add_child(_menu_badge(glyph, tint, 58))
+	var copy := VBoxContainer.new()
+	copy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	copy.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	copy.add_theme_constant_override("separation", -2)
+	row.add_child(copy)
+	copy.add_child(_label(title, 27, ink, font_bold))
+	sub.autowrap_mode = TextServer.AUTOWRAP_OFF
+	sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	copy.add_child(sub)
+	return tile
+
+
+func _menu_play_button() -> Button:
+	var play := _button("", true)
+	play.name = "PlayButton"
+	play.tooltip_text = "Поехали"
+	var face := accent
+	var normal := _btn_sb(face, true, false, 28)
+	normal.border_width_bottom = 7
+	normal.shadow_size = 18
+	play.add_theme_stylebox_override("normal", normal)
+	play.add_theme_stylebox_override("hover", _btn_sb(face.lightened(0.07), true, false, 28))
+	play.add_theme_stylebox_override("pressed", _btn_sb(face.darkened(0.10), true, true, 28))
+	(play.get_meta("press_fx") as UiKit.PressFx).corner = 28.0
+	(play.get_meta("press_fx") as UiKit.PressFx).ripple_color = Color(1, 0.92, 0.86, 0.20)
+	var shine := UiKit.Shine.new(28.0)
+	shine.offset_bottom = -7
+	play.add_child(shine)
+	play.move_child(shine, 0)
+	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_full(center)
+	center.offset_bottom = -6
+	play.add_child(center)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 16)
+	center.add_child(row)
+	var glyph := UiKit.Glyph.new("play", Color("#fff7f1"), 36)
+	glyph.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(glyph)
+	var caption := _label("ПОЕХАЛИ", 44, Color("#fff7f1"), font_bold)
+	caption.add_theme_color_override("font_shadow_color", Color(0.35, 0.04, 0.02, 0.55))
+	caption.add_theme_constant_override("shadow_offset_y", 3)
+	row.add_child(caption)
 	play.pressed.connect(_start_solo_game)
-	vb.add_child(play)
+	# A slow breathing glow keeps the main action noticeable over the live road.
+	var breath := play.create_tween().set_loops()
+	breath.tween_property(normal, "shadow_size", 30, 1.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	breath.tween_property(normal, "shadow_size", 14, 1.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	menu.visibility_changed.connect(func():
+		if menu.visible:
+			breath.play()
+		else:
+			breath.pause())
+	return play
 
-	var chall_btn := _button("ВЫЗОВЫ · ДУЭЛЬ И ДЕНЬ", false)
-	chall_btn.custom_minimum_size = Vector2(0, 78)
-	chall_btn.add_theme_font_size_override("font_size", 28)
-	chall_btn.add_theme_color_override("font_color", Color("#7fe9ff"))
-	chall_btn.pressed.connect(show_challenges)
-	vb.add_child(chall_btn)
 
-	var row_mid := HBoxContainer.new()
-	row_mid.add_theme_constant_override("separation", 12)
-	vb.add_child(row_mid)
+func _menu_car_card() -> Button:
+	var card := _button("", false)
+	card.name = "MenuCarCard"
+	card.tooltip_text = "Открыть гараж"
+	var glass := _glass_style(26, 0.80)
+	glass.border_width_bottom = BUTTON_LIP
+	glass.border_color = Color(1, 1, 1, 0.09)
+	var pressed := glass.duplicate() as StyleBoxFlat
+	pressed.bg_color = Color(0.09, 0.10, 0.12, 0.88)
+	pressed.border_width_bottom = 2
+	card.add_theme_stylebox_override("normal", glass)
+	card.add_theme_stylebox_override("hover", glass)
+	card.add_theme_stylebox_override("pressed", pressed)
+	(card.get_meta("press_fx") as UiKit.PressFx).corner = 26.0
+	card.pressed.connect(show_garage)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 16)
+	_full(row)
+	row.offset_left = 12
+	row.offset_right = -18
+	row.offset_bottom = -BUTTON_LIP
+	card.add_child(row)
+	menu_car_thumb = TextureRect.new()
+	menu_car_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	menu_car_thumb.custom_minimum_size = Vector2(164, 88)
+	menu_car_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	menu_car_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	menu_car_thumb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(menu_car_thumb)
+	var copy := VBoxContainer.new()
+	copy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	copy.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	copy.add_theme_constant_override("separation", -2)
+	row.add_child(copy)
+	copy.add_child(_label("ВАША МАШИНА", 16, dim_col, font_bold))
+	menu_car = _label("", 30, ink, font_num)
+	copy.add_child(menu_car)
+	menu_car_info = _label("", 19, amber, font_bold)
+	copy.add_child(menu_car_info)
+	var chevron := UiKit.Glyph.new("chevron", Color(1, 1, 1, 0.55), 30)
+	chevron.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(chevron)
+	return card
 
-	var garage_btn := _button("ГАРАЖ", false)
-	garage_btn.custom_minimum_size = Vector2(0, 78)
-	garage_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	garage_btn.add_theme_font_size_override("font_size", 30)
-	garage_btn.pressed.connect(show_garage)
-	row_mid.add_child(garage_btn)
 
-	var settings_btn := _button("НАСТРОЙКИ", false)
-	settings_btn.custom_minimum_size = Vector2(0, 78)
-	settings_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	settings_btn.add_theme_font_size_override("font_size", 28)
-	settings_btn.pressed.connect(func(): _show_settings(false))
-	row_mid.add_child(settings_btn)
+func _garage_thumbnail(index: int) -> AtlasTexture:
+	var art := AtlasTexture.new()
+	art.atlas = GARAGE_THUMBNAILS
+	art.region = Rect2((index % 3) * 192, floori(index / 3.0) * 104, 192, 104)
+	art.filter_clip = true
+	return art
 
-	var how_btn := _button("КАК ИГРАТЬ", false)
-	how_btn.custom_minimum_size = Vector2(0, 66)
-	how_btn.add_theme_font_size_override("font_size", 28)
-	how_btn.pressed.connect(_show_how)
-	vb.add_child(how_btn)
 
-	var spacer := Control.new()
-	spacer.custom_minimum_size = Vector2(0, 4)
-	vb.add_child(spacer)
-
-	menu_best = _label("РЕКОРД  0", 28, Color(0.78, 0.81, 0.81), font_bold, HORIZONTAL_ALIGNMENT_CENTER)
-	vb.add_child(menu_best)
-
-	var ver := _label("v" + version + " · GODOT EDITION", 16, Color(0.44, 0.48, 0.50), font_ui, HORIZONTAL_ALIGNMENT_CENTER)
-	vb.add_child(ver)
+# Screen entrance: each block rises into place with a short stagger.
+func _animate_menu_in() -> void:
+	if menu == null or _menu_intro.is_empty():
+		return
+	if _menu_intro_tween != null and _menu_intro_tween.is_valid():
+		_menu_intro_tween.kill()
+		for node in _menu_intro:
+			if node.has_meta("intro_y"):
+				node.position.y = node.get_meta("intro_y")
+	_menu_intro_tween = menu.create_tween().set_parallel(true)
+	for i in _menu_intro.size():
+		var node := _menu_intro[i]
+		var base := node.position.y
+		node.set_meta("intro_y", base)
+		node.modulate.a = 0.0
+		node.position.y = base + 36.0
+		var delay := 0.035 * i
+		_menu_intro_tween.tween_property(node, "modulate:a", 1.0, 0.30).set_delay(delay)
+		_menu_intro_tween.tween_property(node, "position:y", base, 0.48).set_delay(delay) \
+			.set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
 
 
 # --- HUD --------------------------------------------------------------------
@@ -1918,10 +2146,14 @@ func _build_garage() -> void:
 	_build_garage_preview(content)
 	_build_garage_picker(content)
 	_build_garage_stats(content)
-	_build_garage_perk_button(content)
+	_build_garage_perk_card(content)
 	_build_garage_actions(content)
 	_build_garage_catalog()
 	_build_garage_ability()
+	_fit_garage_width(content)
+
+
+const GARAGE_STAGE_HEIGHT := 642.0
 
 
 func _fit_garage_width(content: VBoxContainer) -> void:
@@ -1930,6 +2162,18 @@ func _fit_garage_width(content: VBoxContainer) -> void:
 	content.scale = Vector2.ONE * ui_scale
 	content.position = Vector2((garage.size.x - width) * 0.5, 18.0)
 	content.size = Vector2(width, maxf(0.0, garage.size.y - 40.0)) / ui_scale
+	if g_stage == null:
+		return
+	# The preview stops growing at GARAGE_STAGE_HEIGHT; spare height opens up the
+	# gaps instead. With an ad banner the gaps close first, then the preview shrinks.
+	var others := 0.0
+	var gaps := -1
+	for child in content.get_children():
+		gaps += 1
+		if child != g_stage and (child as Control).visible:
+			others += (child as Control).get_combined_minimum_size().y
+	var spare := content.size.y - others - GARAGE_STAGE_HEIGHT
+	content.add_theme_constant_override("separation", int(clampf(spare / maxf(1.0, gaps), 12.0, 28.0)))
 
 
 func _garage_label(text: String, font_size: int, tint := GarageSkin.INK, bold := false) -> Label:
@@ -1977,6 +2221,7 @@ func _build_garage_header(content: Control) -> void:
 	balance.add_theme_constant_override("separation", 11)
 	wallet.add_child(balance)
 	var coin := CoinIcon.new()
+	coin.custom_minimum_size = Vector2(34, 34)
 	coin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	balance.add_child(coin)
 	garage_coins = _garage_label("", 28, GarageSkin.WARM_TEXT, true)
@@ -1985,7 +2230,7 @@ func _build_garage_header(content: Control) -> void:
 
 func _build_garage_preview(content: Control) -> void:
 	g_stage = CarStage.new()
-	g_stage.custom_minimum_size.y = 250
+	g_stage.custom_minimum_size.y = 420
 	g_stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	content.add_child(g_stage)
 
@@ -2050,68 +2295,97 @@ func _build_garage_picker(content: Control) -> void:
 	content.add_child(picker)
 	var heading := HBoxContainer.new()
 	picker.add_child(heading)
-	var label := _garage_label("Машины", 26, GarageSkin.INK, true)
-	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	heading.add_child(label)
-	g_owned_count = _garage_label("", 21, GarageSkin.MUTED)
-	heading.add_child(g_owned_count)
+	heading.add_theme_constant_override("separation", 14)
+	var titles := VBoxContainer.new()
+	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	titles.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	titles.add_theme_constant_override("separation", -4)
+	heading.add_child(titles)
+	titles.add_child(_garage_label("Машины", 27, GarageSkin.INK, true))
+	g_owned_count = _garage_label("", 19, GarageSkin.MUTED)
+	titles.add_child(g_owned_count)
+	var catalog_button := _garage_button("", 58, 22)
+	catalog_button.name = "GarageCatalogButton"
+	catalog_button.tooltip_text = "Все машины"
+	catalog_button.custom_minimum_size.x = 196
+	catalog_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var caption := HBoxContainer.new()
+	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	caption.add_theme_constant_override("separation", 10)
+	caption.add_child(UiKit.Glyph.new("grid", GarageSkin.WARM_TEXT, 22))
+	caption.add_child(_garage_label("Все машины", 22, GarageSkin.INK, true))
+	_garage_center_button_content(catalog_button, caption)
+	catalog_button.pressed.connect(func(): g_catalog.show())
+	heading.add_child(catalog_button)
 
 	g_carousel = GarageCarousel.new()
 	g_carousel.custom_minimum_size.y = 164
 	g_carousel.car_picked.connect(_select_garage_slot)
-	g_carousel.car_picked.connect(func(_index: int): Sfx.click())
+	g_carousel.car_picked.connect(func(index: int):
+		Sfx.click()
+		UiKit.pulse(g_slots[index]))
 	picker.add_child(g_carousel)
 	for i in Cars.LIST.size():
-		g_carousel.add_tile(_garage_tile(i, g_slots, g_slot_status))
-	var catalog_button := _garage_button("", 70, 26)
-	catalog_button.name = "GarageCatalogButton"
-	catalog_button.tooltip_text = "Все машины"
-	var caption := HBoxContainer.new()
-	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	caption.add_theme_constant_override("separation", 12)
-	caption.add_child(GarageSkin.Icon.new("catalog", GarageSkin.INK, 24))
-	caption.add_child(_garage_label("Все машины", 26, GarageSkin.INK, true))
-	caption.add_child(_garage_label(str(Cars.LIST.size()), 24, GarageSkin.WARM_TEXT, true))
-	_garage_center_button_content(catalog_button, caption)
-	catalog_button.pressed.connect(func(): g_catalog.show())
-	picker.add_child(catalog_button)
+		g_carousel.add_tile(_garage_tile(i, g_slots, g_slot_status, g_slot_coins))
 
 
-func _build_garage_perk_button(content: Control) -> void:
-	var button := _garage_button("", 90, 24)
-	button.add_theme_stylebox_override("normal",
-		_garage_skin.gradient(Color("#3d2e32"), Color("#231f2a"), Color("#715043"), 19))
-	button.add_theme_stylebox_override("hover",
-		_garage_skin.gradient(Color("#4a3437"), Color("#2a2330"), Color("#bd845e"), 19))
-	button.add_theme_stylebox_override("pressed",
-		_garage_skin.gradient(Color("#302429"), Color("#211e28"), Color("#9b664d"), 19))
-	content.add_child(button)
-
+# The ability is part of the car's identity, so its name and effect are always
+# on screen; the animated demo is an optional extra.
+func _build_garage_perk_card(content: Control) -> void:
+	var card := _garage_panel(
+		_garage_skin.gradient(Color("#3a2b31"), Color("#1d1c28"), Color("#6f4d41"), 22), 18, 15)
+	card.name = "GaragePerkCard"
+	content.add_child(card)
+	var column := VBoxContainer.new()
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", 8)
+	card.add_child(column)
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_full(row)
-	row.offset_left = 18
-	row.offset_right = -16
-	button.add_child(row)
-	var copy := VBoxContainer.new()
-	copy.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	copy.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	copy.add_theme_constant_override("separation", 0)
-	row.add_child(copy)
-	copy.add_child(_garage_label("Способность · демо", 20, Color("#ffc394"), true))
-	g_perk_title = _garage_label("", 25, GarageSkin.INK, true)
-	copy.add_child(g_perk_title)
-	var play := GarageSkin.Icon.new("play", Color("#ffc594"), 57)
-	play.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(play)
-	button.pressed.connect(_show_garage_ability)
+	row.add_theme_constant_override("separation", 14)
+	column.add_child(row)
+	row.add_child(_menu_badge("bolt", Color("#ffb878"), 56))
+	var titles := VBoxContainer.new()
+	titles.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	titles.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	titles.add_theme_constant_override("separation", -3)
+	row.add_child(titles)
+	titles.add_child(_garage_label("Способность", 19, Color("#ffc394"), true))
+	g_perk_title = _garage_label("", 28, GarageSkin.INK, true)
+	g_perk_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	titles.add_child(g_perk_title)
+	var demo := _garage_button("", 56, 22)
+	demo.name = "GaragePerkDemoButton"
+	demo.tooltip_text = "Показать демо способности"
+	demo.custom_minimum_size.x = 138
+	demo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var demo_caption := HBoxContainer.new()
+	demo_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	demo_caption.add_theme_constant_override("separation", 8)
+	demo_caption.add_child(UiKit.Glyph.new("play", Color("#ffc594"), 20))
+	demo_caption.add_child(_garage_label("Демо", 22, GarageSkin.INK, true))
+	_garage_center_button_content(demo, demo_caption)
+	demo.pressed.connect(_show_garage_ability)
+	row.add_child(demo)
+	g_perk_summary = _garage_label("", 22, Color("#e4e7ee"))
+	g_perk_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	g_perk_summary.custom_minimum_size.y = 60
+	g_perk_summary.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	column.add_child(g_perk_summary)
+
+
+func _perk_caption(car: Dictionary) -> String:
+	var perk_name := str(car.perk_name).to_lower()
+	return perk_name.left(1).to_upper() + perk_name.substr(1)
 
 
 func _build_garage_actions(content: Control) -> void:
 	var panel := _garage_panel(_garage_skin.flat(Color("#181d25"), Color("#343c48"), 22), 10, 9)
+	panel.custom_minimum_size.y = 112
 	content.add_child(panel)
 	var actions := HBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	actions.add_theme_constant_override("separation", 12)
 	panel.add_child(actions)
 	g_purchase_info = VBoxContainer.new()
@@ -2164,7 +2438,7 @@ func _garage_button(caption: String, height: float, font_size: int, primary := f
 	return button
 
 
-func _garage_tile(index: int, slots: Array[Button], states: Array[Label]) -> Button:
+func _garage_tile(index: int, slots: Array[Button], states: Array[Label], coin_icons: Array[Control]) -> Button:
 	var car := Cars.get_car(index)
 	var tile := _garage_button("", 164, 22)
 	tile.custom_minimum_size.x = 178
@@ -2179,12 +2453,8 @@ func _garage_tile(index: int, slots: Array[Button], states: Array[Label]) -> But
 		_garage_skin.gradient(Color("#604236"), Color("#282532"), GarageSkin.ACCENT, 18))
 	tile.pressed.connect(_select_garage_slot.bind(index))
 
-	var art := AtlasTexture.new()
-	art.atlas = GARAGE_THUMBNAILS
-	art.region = Rect2((index % 3) * 192, floori(index / 3.0) * 104, 192, 104)
-	art.filter_clip = true
 	var thumb := TextureRect.new()
-	thumb.texture = art
+	thumb.texture = _garage_thumbnail(index)
 	thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2197,20 +2467,38 @@ func _garage_tile(index: int, slots: Array[Button], states: Array[Label]) -> But
 	var name_label := _garage_label(str(car.name), 22, GarageSkin.INK, true)
 	_place(name_label, 13, 98, 160, 30)
 	tile.add_child(name_label)
+	var status_row := HBoxContainer.new()
+	status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_row.add_theme_constant_override("separation", 6)
+	_place(status_row, 13, 128, 160, 26)
+	tile.add_child(status_row)
+	var coin := CoinIcon.new()
+	coin.custom_minimum_size = Vector2(20, 20)
+	coin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status_row.add_child(coin)
 	var status := _garage_label("", 21, GarageSkin.MUTED)
-	_place(status, 13, 128, 160, 25)
-	tile.add_child(status)
+	status_row.add_child(status)
 	slots.append(tile)
 	states.append(status)
+	coin_icons.append(coin)
 	return tile
 
 
 func _build_garage_stats(content: Control) -> void:
 	var panel := _garage_panel(_garage_skin.flat(Color("#181d25"), Color("#343c48"), 22), 17, 11)
 	content.add_child(panel)
+	var body := VBoxContainer.new()
+	body.add_theme_constant_override("separation", 10)
+	panel.add_child(body)
+	g_desc = _garage_label("", 21, Color("#cfd5df"))
+	g_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	g_desc.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	# Two lines are always reserved so switching cars never shifts the layout.
+	g_desc.custom_minimum_size.y = 64
+	body.add_child(g_desc)
 	var stats := HBoxContainer.new()
 	stats.add_theme_constant_override("separation", 15)
-	panel.add_child(stats)
+	body.add_child(stats)
 	for caption in ["Скорость", "Разгон", "Манёвренность"]:
 		var metric := VBoxContainer.new()
 		metric.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2267,7 +2555,7 @@ func _build_garage_catalog() -> void:
 	grid.add_theme_constant_override("v_separation", 10)
 	contents.add_child(grid)
 	for i in Cars.LIST.size():
-		var tile := _garage_tile(i, g_catalog_slots, g_catalog_status)
+		var tile := _garage_tile(i, g_catalog_slots, g_catalog_status, g_catalog_coins)
 		tile.pressed.connect(g_catalog.hide)
 		grid.add_child(tile)
 
@@ -2359,10 +2647,11 @@ func _update_garage() -> void:
 	g_name.text = str(car.name)
 	g_sub.text = str(car.sub)
 	g_counter.text = "%02d / %02d" % [garage_index + 1, Cars.LIST.size()]
-	var perk_name := str(car.perk_name).to_lower()
-	g_perk_title.text = perk_name.left(1).to_upper() + perk_name.substr(1)
+	g_perk_title.text = _perk_caption(car)
 	g_demo_title.text = g_perk_title.text
 	g_perk_desc.text = str(car.perk_desc)
+	g_perk_summary.text = str(car.perk_desc)
+	g_desc.text = str(car.desc)
 	var top_kmh := Game.top_kmh(float(car.top))
 	var sr := Cars.speed_rating(car)
 	var ar := Cars.accel_rating(car)
@@ -2378,13 +2667,17 @@ func _update_garage() -> void:
 	for i in Cars.LIST.size():
 		g_slots[i].set_pressed_no_signal(i == garage_index)
 		g_catalog_slots[i].set_pressed_no_signal(i == garage_index)
-		var status := _fmt(int(Cars.get_car(i).price)) + " ◉"
+		var status := _fmt(int(Cars.get_car(i).price))
 		if owned.has(i):
 			status = "Выбрана" if i == selected else "В гараже"
 		var tint := GarageSkin.WARM_TEXT if i == garage_index else GarageSkin.MUTED
+		if i == selected:
+			tint = Color("#8ee6a8")
 		for label in [g_slot_status[i], g_catalog_status[i]]:
 			label.text = status
 			label.add_theme_color_override("font_color", tint)
+		g_slot_coins[i].visible = not owned.has(i)
+		g_catalog_coins[i].visible = not owned.has(i)
 
 	var is_owned := owned.has(garage_index)
 	var is_selected := garage_index == selected
@@ -2609,7 +2902,7 @@ func _style_mode_btn(b: Button, on: bool) -> void:
 	sb.content_margin_bottom = 5
 	b.add_theme_stylebox_override("normal", sb)
 	b.add_theme_stylebox_override("hover", _btn_sb(bg.lightened(0.08), on))
-	b.add_theme_stylebox_override("pressed", _btn_sb(bg.darkened(0.12), on))
+	b.add_theme_stylebox_override("pressed", _btn_sb(bg.darkened(0.12), on, true))
 	b.add_theme_color_override("font_color", Color(1, 1, 1, 0.96) if on else Color(0.70, 0.75, 0.78))
 
 
@@ -2646,11 +2939,11 @@ func _update_settings_ui() -> void:
 	if ctrl_desc != null:
 		match control_mode:
 			"zones":
-				ctrl_desc.text = "Левая/правая половина — руль. Обе вместе — тормоз. Отдельная кнопка — нитро."
+				ctrl_desc.text = "Нажатие — одна полоса, два быстрых — две. Обе зоны вместе — тормоз."
 			"buttons":
-				ctrl_desc.text = "Крупные кнопки: стрелки для поворотов, педаль тормоза и кнопка нитро."
+				ctrl_desc.text = "Два быстрых нажатия на одну стрелку — две полосы. Тормоз и нитро на отдельных кнопках."
 			"swipe":
-				ctrl_desc.text = "Свайп влево/вправо — руль, свайп вниз — тормоз, свайп вверх — нитро."
+				ctrl_desc.text = "Два быстрых свайпа вбок — две полосы. Вниз — тормоз, дважды вверх — полное нитро."
 
 
 func _on_sfx_toggled(v: bool) -> void:
@@ -2697,12 +2990,16 @@ func _set_fps(limit: int) -> void:
 	if fps_limit == limit:
 		return
 	Sfx.click()
+	if gfx_benchmarking:
+		_gfx_benchmark_pending = true
+		_gfx_cancel_benchmark()
 	fps_limit = limit
 	Engine.max_fps = limit
 	if game != null:
 		game.set_graphics(_gfx_effective_level(), fps_limit)
 	_save()
 	_update_settings_ui()
+	_gfx_maybe_benchmark()
 
 
 func _set_cars_3d(on: bool) -> void:
@@ -2726,12 +3023,21 @@ func _gfx_effective_level() -> int:
 
 
 var gfx_benchmarking := false
+var _gfx_benchmark_pending := false
+var _gfx_benchmark_generation := 0
 
 
 func _gfx_maybe_benchmark() -> void:
-	if gfx_choice != GfxPresets.AUTO or gfx_auto_level >= 0:
-		return
-	_gfx_run_benchmark(1.5)
+	if gfx_choice == GfxPresets.AUTO and (_gfx_benchmark_pending or gfx_auto_level < 0):
+		_gfx_run_benchmark(1.5)
+
+
+func _gfx_cancel_benchmark() -> void:
+	_gfx_benchmark_generation += 1
+	var bench := get_node_or_null("GfxBenchmark") as GfxBenchmark
+	if bench != null:
+		bench.cancel()
+	gfx_benchmarking = false
 
 
 # Runs the Auto test on the demo behind the menu/settings. The start is
@@ -2739,14 +3045,21 @@ func _gfx_maybe_benchmark() -> void:
 func _gfx_run_benchmark(delay := 0.0) -> void:
 	if gfx_benchmarking or DisplayServer.get_name() == "headless":
 		return
+	if in_game:
+		_gfx_benchmark_pending = true
+		return
+	_gfx_benchmark_pending = false
 	gfx_benchmarking = true
+	var generation := _gfx_benchmark_generation
 	_update_gfx_settings_ui()
 	if delay > 0.0:
 		await get_tree().create_timer(delay).timeout
 	if g_ability != null and g_ability.is_visible_in_tree():
 		await g_ability.visibility_changed
+	if generation != _gfx_benchmark_generation:
+		return
 	if in_game or game == null:
-		# A race started meanwhile: test again on the next menu visit.
+		_gfx_benchmark_pending = true
 		gfx_benchmarking = false
 		return
 	var bench := GfxBenchmark.new()
@@ -2784,13 +3097,17 @@ func _set_gfx(level: int) -> void:
 		# Tapping Авто (again) re-runs the device test.
 		Sfx.click()
 		gfx_choice = GfxPresets.AUTO
+		if game != null and not gfx_benchmarking:
+			game.set_graphics(_gfx_effective_level(), fps_limit)
 		_save()
-		_update_settings_ui()
 		_gfx_run_benchmark(0.3)
+		_update_settings_ui()
 		return
 	if gfx_choice == level:
 		return
 	Sfx.click()
+	_gfx_benchmark_pending = false
+	_gfx_cancel_benchmark()
 	gfx_choice = level
 	if game != null:
 		game.set_graphics(_gfx_effective_level(), fps_limit)
@@ -2808,6 +3125,8 @@ func _update_gfx_settings_ui() -> void:
 		GfxPresets.AUTO:
 			if gfx_benchmarking:
 				gfx_desc.text = "Идёт тест устройства…"
+			elif _gfx_benchmark_pending:
+				gfx_desc.text = "Сейчас: %s. Тест устройства запустится в меню." % GfxPresets.level_name(_gfx_effective_level()).capitalize()
 			else:
 				gfx_desc.text = "Подобрано по тесту устройства: %s. Нажмите «Авто», чтобы проверить снова." % GfxPresets.level_name(_gfx_effective_level()).capitalize()
 		GfxPresets.LOW:
@@ -2854,8 +3173,8 @@ func _build_how() -> void:
 
 	var items := [
 		["РОГАТКА (СЛИПСТРИМ)", "Держись за машиной впереди — шкала зарядится вокруг авто. Резко перестройся, чтобы выстрелить вперёд, получить очки и нитро!"],
-		["НИТРО И ХРОНО-ЩИТ", "Одно нажатие тратит заряд. Двойное тратит весь запас и продлевает ускорение. При аварии 3 заряда позволяют перемотать время."],
-		["УПРАВЛЕНИЕ И ТОРМОЗ", "Две зоны, кнопки или свайпы (выбор в настройках). Тормоз сбрасывает скорость, но колодки греются. На мокрой дороге и в лужах тормозной путь длиннее, а глубокая лужа на скорости ненадолго уводит машину в аквапланирование."],
+		["НИТРО И ХРОНО-ЩИТ", "Нажатие кнопки нитро или свайп вверх тратит один заряд. Повтори жест быстро, чтобы потратить весь запас и продлить ускорение. При аварии 3 заряда позволяют перемотать время."],
+		["УПРАВЛЕНИЕ И ТОРМОЗ", "Две зоны, кнопки или свайпы (выбор в настройках). Два быстрых поворота в одну сторону переводят машину через две полосы. Тормоз сбрасывает скорость, но колодки греются. На мокрой дороге и в лужах тормозной путь длиннее, а глубокая лужа на скорости ненадолго уводит машину в аквапланирование."],
 		["ДОРОЖНЫЕ РАБОТЫ", "Знак у обочины предупреждает заранее: перестройся. Стрелки и конусы можно сбить — это очки, но машина чуть теряет скорость. Ограждение со знаком STOP — авария."],
 		["9 СПОСОБНОСТЕЙ МАШИН", "У каждой машины в гараже своя фишка: таран на нитро, магнит монет, 4-й баллон, рекуперация тормоза и гипердрайв."],
 		["ВЫЗОВ ДРУГА И ВЫЗОВ ДНЯ", "Скопируй код после финиша и отправь другу в мессенджер — он сможет проехать с твоим живым призраком по той же трассе!"],
@@ -3700,10 +4019,14 @@ func _update_all_labels() -> void:
 	if menu_coins != null:
 		menu_coins.text = _fmt(coins)
 	if menu_best != null:
-		menu_best.text = "РЕКОРД  " + _fmt(best)
+		menu_best.text = _fmt(best)
 	if menu_car != null:
 		var car := Cars.get_car(selected)
-		menu_car.text = "ВАША МАШИНА · %s · %d КМ/Ч" % [str(car.name), Game.top_kmh(float(car.top))]
+		menu_car.text = str(car.name)
+		menu_car_info.text = "%d км/ч · %s" % [Game.top_kmh(float(car.top)), _perk_caption(car)]
+		menu_car_thumb.texture = _garage_thumbnail(selected)
+	if menu_garage_sub != null:
+		menu_garage_sub.text = "В гараже %d из %d" % [owned.size(), Cars.LIST.size()]
 	if garage_coins != null:
 		garage_coins.text = _fmt(coins)
 	if settings_coins != null:

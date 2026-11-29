@@ -1,6 +1,6 @@
 extends Node
 
-# The player's own car: engine, tyres, brakes and nitro on the Engine bus.
+# The player's own car: Engine bus, with brake/tyre slip on the Tyres bus.
 #
 # Engine: three rpm points x {on load, off load} = six seamless loops per car
 # class (rendered offline at known rpm). The two loops around the current rpm
@@ -50,6 +50,7 @@ var _prev_speed := -1.0
 var _accel := 0.0
 var _was_boost := false
 var _was_brake := false
+var _brake_age := 10.0
 var _pop_cd := 0.0
 var _rng := RandomNumberGenerator.new()
 var _master_db := 0.0      # fade for start/stop/pause/rewind
@@ -87,6 +88,8 @@ func _ready() -> void:
 	_skid_wet = _loop_player()
 	_abs = _loop_player()
 	_overheat = _loop_player()
+	for tyre_voice in [_scrub, _squeal, _skid_wet, _abs]:
+		tyre_voice.bus = "Tyres"
 	_nitro.stream = BANK.stream("nitro/sustain", true)
 	_roll_dry.stream = BANK.stream("tyre/roll_dry", true)
 	_roll_wet.stream = BANK.stream("tyre/roll_wet", true)
@@ -142,6 +145,7 @@ func start() -> void:
 	_blip_t = 0.0
 	_was_boost = false
 	_was_brake = false
+	_brake_age = 10.0
 	_nitro_gain = 0.0
 	_master_db = -18.0
 	rpm = float(spec.get("idle", 800.0)) * 1.6
@@ -160,13 +164,17 @@ func stop() -> void:
 
 
 func _vol(p: AudioStreamPlayer, db: float, dt: float, rate := 18.0) -> void:
-	# Smooth in dB and pause players that are effectively silent.
+	# Smooth amplitude. Interpolating from -80 dB consumed nearly the entire
+	# short brake chirp in a practically inaudible fade-in.
 	var target := db + _master_db
-	var k := minf(1.0, dt * rate)
-	p.volume_db = lerpf(p.volume_db, target, k) if p.volume_db > -79.0 or target > -79.0 else -80.0
+	var k := 1.0 - exp(-dt * rate)
+	p.volume_db = linear_to_db(maxf(0.00001, lerpf(db_to_linear(p.volume_db), db_to_linear(target), k)))
 	var silent := p.volume_db < -62.0 and target < -62.0
-	if p.stream_paused != silent and p.playing:
-		p.stream_paused = silent
+	# A paused/queued player may report playing=false. Gating its resume on
+	# playing leaves engine and tyre loops permanently silent on some drivers.
+	p.stream_paused = silent
+	if not silent and not p.playing and p.stream != null:
+		p.play()
 
 
 static func _gain_db(w: float) -> float:
@@ -209,7 +217,7 @@ func update(dt: float, s: Dictionary) -> void:
 	_engine_mix(dt)
 	_nitro_mix(dt, boost, speed / top)
 	_tyres_mix(dt, speed, top, brake, wet, float(s.lateral), bool(s.overheated), float(s.draft), boost,
-		float(s.get("grip", 1.0)))
+		float(s.get("grip", 1.0)), float(s.get("tyre_slip", -1.0)))
 	if _pop_cd > 0.0:
 		_pop_cd -= dt
 	_was_boost = boost
@@ -331,7 +339,7 @@ func _engine_mix(dt: float) -> void:
 	var redline: float = spec.get("redline", 6500.0)
 	var rn := clampf(rpm / redline, 0.0, 1.2)
 	# Louder with revs and load; a short dip while the clutch is in.
-	var base_db: float = -7.0 + float(spec.get("vol", 0.0)) + rn * 5.0 + load * 3.0
+	var base_db: float = -5.5 + float(spec.get("vol", 0.0)) + rn * 5.0 + load * 3.0
 	if _shift_t > 0.0:
 		base_db -= 3.0
 	if _sling_lock > 0.0:
@@ -360,7 +368,7 @@ func _nitro_mix(dt: float, boost: bool, u: float) -> void:
 
 
 func _tyres_mix(dt: float, speed: float, top: float, brake: bool, wet: float,
-		lateral: float, overheated: bool, draft: float, boost: bool, grip := 1.0) -> void:
+		lateral: float, overheated: bool, draft: float, boost: bool, grip := 1.0, tyre_slip := -1.0) -> void:
 	var u := clampf(speed / top, 0.0, 1.8)
 	var dry_k := 1.0 - wet * 0.65
 	_roll_dry.pitch_scale = 0.75 + u * 0.35
@@ -374,8 +382,11 @@ func _tyres_mix(dt: float, speed: float, top: float, brake: bool, wet: float,
 	_vol(_draft, -16.0 + _gain_db(clampf((draft - 0.2) * 1.4, 0.0, 1.0)), dt, 8.0)
 
 	# Braking: friction rumble always, squeal from brake force (deceleration)
-	# and speed, a water hiss on the wet. A normal hard stop (~3000 px/s^2 at
-	# first, decaying as speed drops) squeals clearly for most of a second.
+	# and speed, a water hiss on the wet. The brief initial tyre chirp settles
+	# into a quiet rolling scrub instead of sounding like a sustained burnout.
+	if brake and not _was_brake:
+		_brake_age = 0.0
+	_brake_age += dt
 	var bite := 0.0
 	if brake and not overheated and speed > 120.0:
 		var force := pow(clampf(_decel / 2400.0, 0.0, 1.0), 0.55)
@@ -383,17 +394,20 @@ func _tyres_mix(dt: float, speed: float, top: float, brake: bool, wet: float,
 		# Less grip (wet, puddles) means more slip for the same pedal.
 		var slip_k := 1.0 + (1.0 - clampf(grip, 0.0, 1.0)) * 0.6
 		bite = clampf(force * spd * slip_k, 0.0, 1.0)
-	_squeal_amt = lerpf(_squeal_amt, bite, minf(1.0, dt * (18.0 if bite > _squeal_amt else 4.0)))
+		bite *= 1.0 - smoothstep(0.10, 0.30, _brake_age)
+		if tyre_slip >= 0.0:
+			bite = tyre_slip
+	_squeal_amt = lerpf(_squeal_amt, bite, 1.0 - exp(-dt * (24.0 if bite > _squeal_amt else 14.0)))
 	squeal_level = _squeal_amt
 	# Hard stops engage ABS: on the wet early, on the dry only at full bite.
 	var abs_on := brake and not overheated and speed > 180.0 and (wet > 0.3 and _squeal_amt > 0.25 or _squeal_amt > 0.82)
 	var squeal_w := _squeal_amt * (1.0 - wet * 0.75) * (0.7 if abs_on else 1.0)
 	_squeal.pitch_scale = 0.88 + u * 0.22 + _squeal_amt * 0.06
-	_vol(_squeal, -2.0 + _gain_db(squeal_w), dt, 24.0)
+	_vol(_squeal, -1.0 + _gain_db(squeal_w), dt, 60.0)
 	_skid_wet.pitch_scale = 0.9 + u * 0.15
-	_vol(_skid_wet, -3.0 + _gain_db(_squeal_amt * clampf(wet * 1.6, 0.0, 1.0)), dt, 24.0)
+	_vol(_skid_wet, -2.0 + _gain_db(_squeal_amt * clampf(wet * 1.6, 0.0, 1.0)), dt, 60.0)
 	_scrub.pitch_scale = 0.85 + u * 0.25
-	_vol(_scrub, -15.0 + _gain_db((0.35 + _squeal_amt * 0.65) if brake and speed > 100.0 and not overheated else 0.0), dt, 16.0)
+	_vol(_scrub, -10.0 + _gain_db((0.18 + _squeal_amt * 0.60) if brake and speed > 100.0 and not overheated else 0.0), dt, 40.0)
 	_abs.pitch_scale = 1.0
 	_vol(_abs, -14.0 if abs_on else -80.0, dt, 20.0)
 	_vol(_overheat, -15.0 if overheated else -80.0, dt, 6.0)

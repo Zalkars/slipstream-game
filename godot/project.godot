@@ -6,13 +6,14 @@ config_version=5
 
 config/name="SLIPSTREAM"
 config/description="Arcade traffic racer"
-run/main_scene="res://scenes/Main.tscn"
+run/main_scene="res://scenes/Startup.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icons/icon_432.png"
-config/version="0.7.7"
+config/version="0.8.0"
 config/quit_on_go_back=false
-boot_splash/bg_color=Color(0.07, 0.08, 0.09, 1)
-boot_splash/show_image=false
+boot_splash/bg_color=Color(0.039216, 0.047059, 0.062745, 1)
+boot_splash/image="res://art/brand/boot_logo.png"
+boot_splash/fullsize=false
 
 [autoload]
 
@@ -26,7 +27,7 @@ window/size/viewport_height=1560
 window/size/window_width_override=450
 window/size/window_height_override=975
 window/stretch/mode="canvas_items"
-window/stretch/aspect="expand"
+window/stretch/aspect="keep"
 window/handheld/orientation=1
 
 [editor_plugins]

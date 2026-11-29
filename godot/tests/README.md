@@ -13,6 +13,11 @@ godot --headless --path godot res://tests/GfxRegression.tscn
 godot --headless --path godot res://tests/PhysicsRegression.tscn
 godot --headless --path godot res://tests/AudioRegression.tscn
 godot --headless --path godot res://tests/RoadRegression.tscn
+godot --headless --path godot res://tests/VehicleShadows.tscn
+godot --headless --path godot res://tests/BrakeRegression.tscn
+godot --headless --path godot res://tests/SmokeRegression.tscn
+godot --headless --path godot res://tests/DrivingFxRegression.tscn
+godot --headless --path godot res://tests/BrandRegression.tscn
 ```
 
 `GfxRegression` (0.8.0) covers the graphics preset table, the Auto benchmark
@@ -21,6 +26,14 @@ live Game. `PhysicsRegression` covers tyre grip by surface (dry / wet /
 puddle / aquaplaning), wet vs dry braking, braking at 30/60/120/144 FPS,
 same-seed determinism, SLIP1 codes racing with the legacy physics, that the
 render systems never consume `run_rng`, and the seeded fog banks.
+
+Menu and garage review at phone resolution (1080×2340, graphical, writes
+`godot/shots/ui_*.png`, never touches the player's save). It also prints the
+garage preview height for every car, which must stay constant:
+
+```powershell
+godot --path godot res://tests/UiShots.tscn
+```
 
 Visual QA for the renderer (graphical, writes `godot/shots`, git-ignored):
 
@@ -84,3 +97,81 @@ godot --path godot res://tests/RaceRegression.tscn --disable-vsync --fixed-fps 6
 ```
 
 Desktop checks do not substitute for testing performance and input on Android.
+
+`BrandRegression` checks launcher dimensions, the adaptive mark inside Android's
+safe circle, opaque car windows, the car entering from outside the logo and
+settling in the final position even during slow loading, and the static menu
+mark avoiding a per-frame animation. Use `-- --shots` with a graphical run to
+record the opening in `godot/shots/brand/frames/`.
+It also checks the dark lower ribbon remains opaque while its neighbouring
+gaps stay clear, that fixed layers have no ghost car, and (with `--shots`) that
+the rendered car does not change appearance when its animation settles.
+
+`VehicleShadows` checks all eleven vehicle classes in both art modes, Low and
+Ultra, dawn/noon/dusk/night, turning relative to the world-space sun, fog,
+shader uniform budgets and pooled caster lifetime. For a visual survey of
+all classes at five lighting/weather states (ten images in `godot/shots`):
+
+```powershell
+godot --path godot --fixed-fps 60 res://tests/VehicleShadows.tscn -- --shots
+```
+
+Vehicle solar shadows project simplified body, sloped cabin, tyre, mirror and
+spoiler volumes using the shared 3D model dimensions every frame. They use a
+single bounded quad per visible car, with a union of rounded silhouettes and
+height/weather-dependent penumbrae; no per-car 3D viewport or texture readback.
+
+`BrakeRegression` checks the initial 0.26 s rubber trace, no continuous marks
+while holding the pedal, no low-speed lockup, matching deposition at
+30/60/120/144 FPS, restrained body settling, release, rewind, and alignment
+of the moving body with its lights and shadow. The response is cosmetic and
+does not change the collision path or recorded race physics. Sliding rubber
+uses feathered strips with fine striations and a smooth fade along the road.
+
+```powershell
+godot --path godot --fixed-fps 60 res://tests/BrakeRegression.tscn -- --shots
+```
+
+This writes dry/wet 2D/3D frames near brake application, after the short bite,
+and while the pedal remains held, plus the accumulated rubber mask.
+
+`SmokeRegression` checks a dense dry-braking cloud, emission consistency at
+30/60/120/144 FPS, particle growth, no fresh smoke once the car holds its
+braked speed, a cloud that lingers and then fully disperses, pause/rewind, no
+dry rubber smoke during wet/gentle braking, simulation RNG isolation, flow
+around cars (pushed out of the body, carried in the wake, parted sideways by
+the nose) and live quality presets. Smoke is emitted while the tyres shed
+speed (the initial bite and the deceleration after it, with a short hot tail),
+lives 5–7.5 s and moves with the local air: wind, a divergence-free swirl and
+the wakes of every car. Particles are splatted into a low-resolution density
+buffer (Low/Medium/High/Ultra: 90/170/280/400 particles, buffer at
+0.25/0.33/0.5/0.5 of the screen) and one composite pass over the cloud's
+bounds adds road-anchored billow detail, sun self-shadowing (2/3/4/5 taps),
+gradient shading, ambient occlusion, lamp and headlight scattering, a cast
+shadow and occlusion by the car bodies. Nothing renders while there is no smoke.
+
+```powershell
+godot --path godot --fixed-fps 60 res://tests/SmokeRegression.tscn -- --render
+godot --path godot --fixed-fps 60 res://tests/SmokeShots.tscn -- --preset=3 --tod=0.2 --perf
+```
+
+The graphical check renders an isolated cloud unlit, in sunlight, in a pair of
+headlights and over a car body, and saves two images in `godot/shots`.
+`SmokeShots` records a hard stop from top speed while a faster car drives
+through the cloud next to the player (`shots/smoke_<tag>_*.png` plus crops);
+`--perf` prints desktop GPU frame time with and without the smoke pass.
+
+`DrivingFxRegression` reproduces cruising with traffic on dry/damp asphalt,
+detached water spray, and nitro followed by hard braking through the actual
+render stack and audio director. It also checks that boundary noise is a quiet
+continuous layer rather than a one-shot from every guard-rail post.
+
+```powershell
+godot --path godot --fixed-fps 60 res://tests/DrivingFxRegression.tscn -- --render --capture
+```
+
+This compares final frames with/without tyre decals to measure their visible
+contrast, verifies vehicle occlusion separately, and records the actual Master
+mix to `shots/driving_audio_mix.wav`, checking nonzero cruise and brake/tyre PCM.
+Tyres use their own unfiltered SFX child bus; paused/queued loop resumption is
+covered by `AudioRegression`. Capture uses real audio wall time at 60 FPS.

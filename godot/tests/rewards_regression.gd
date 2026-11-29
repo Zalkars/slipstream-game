@@ -73,7 +73,8 @@ func particle_count(game: Game, mode: String, fps: int) -> int:
 	return total
 
 func check_particle_density(game: Game) -> void:
-	for mode in ["brake", "overheat", "slip", "rain"]:
+	check(particle_count(game, "brake", 60) == 0, "Legacy driving particles must not duplicate brake dust")
+	for mode in ["overheat", "slip", "rain"]:
 		var counts: Array = []
 		for fps in [30, 60, 120, 144]:
 			counts.append(particle_count(game, mode, fps))

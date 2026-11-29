@@ -16,6 +16,8 @@ func _draw() -> void:
 	var c := size * 0.5
 	var r := minf(size.x, size.y) * 0.5
 	var down := _pointer_id != -2
+	if down:
+		draw_set_transform(c * 0.08, 0.0, Vector2.ONE * 0.92)
 	draw_circle(c, r, Color(0.03, 0.04, 0.05, 0.62 if down else 0.42))
 	draw_circle(c, r - 1.5, Color(1, 1, 1, 0.11 if down else 0.05))
 	draw_arc(c, r - 1.5, 0.0, TAU, 40, Color(1, 1, 1, 0.10), 1.5, true)

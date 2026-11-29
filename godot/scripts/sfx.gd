@@ -31,7 +31,7 @@ const TRAFFIC := preload("res://scripts/audio/traffic_audio.gd")
 const AMBIENCE := preload("res://scripts/audio/ambience_audio.gd")
 
 const BUS_BASE_DB := {"World": -1.5, "Ambient": -3.0}
-const JOINT_PERIOD := 760.0     # game.gd road seam spacing (px)
+const JOINT_PERIOD := 2400.0
 const RAIL_PERIOD := 190.0      # guard-rail post spacing (px)
 
 var music_player: AudioStreamPlayer
@@ -51,6 +51,8 @@ var world_pool: Node
 var ui_pool: Node
 var listener: AudioListener2D
 var scrape_player: AudioStreamPlayer2D
+var rail_player: AudioStreamPlayer2D
+var _edge_gain := 0.0
 
 var _game_ref: WeakRef = null
 var _engine_on := false
@@ -74,12 +76,9 @@ var _duck_hold := 0.0
 var _crash_cd := 0.0
 var _prev_px := -1.0
 var _lateral := 0.0
-var _flash_t := -100.0
-var _prev_lightning := 0.0
 var _prev_puddle := 0.0
 var _joint_ph := PackedFloat32Array([-1.0, -1.0])
 var _rail_ph := -1.0
-var _clock := 0.0
 var _state := {"speed": 0.0, "top": 1100.0, "boost": false, "brake": false, "overheated": false,
 	"draft": 0.0, "wet": 0.0, "lateral": 0.0, "sling": false, "grip": 1.0}
 var _rng := RandomNumberGenerator.new()
@@ -123,6 +122,10 @@ func _ready() -> void:
 	scrape_player.stream = BANK.stream("impact/scrape", true)
 	scrape_player.volume_db = -80.0
 	add_child(scrape_player)
+	rail_player = PAN.make_player("World")
+	rail_player.stream = BANK.stream("air/rush", true)
+	rail_player.volume_db = -80.0
+	add_child(rail_player)
 
 	music_player = AudioStreamPlayer.new()
 	music_player.bus = "Music"
@@ -241,6 +244,7 @@ func _exit_tree() -> void:
 	engine_audio.pool.stop_all()
 	traffic_audio.pool.stop_all()
 	scrape_player.stop()
+	rail_player.stop()
 	BANK.clear()
 
 
@@ -254,7 +258,6 @@ func stop_music() -> void:
 func _process(delta: float) -> void:
 	_poll_music()
 	var dt := minf(delta, 0.05)
-	_clock += dt
 	if _crash_cd > 0.0:
 		_crash_cd -= dt
 	var g := _game()
@@ -281,6 +284,9 @@ func _process(delta: float) -> void:
 		_state.sling = st != null and float(st) > 0.0 and _engine_on
 		var gm = g.get("grip_mu")
 		_state.grip = float(gm) if gm != null else 1.0
+		_state.tyre_slip = float(g.brake_response.mark_level)
+	else:
+		_state.tyre_slip = -1.0
 	engine_audio.paused = _paused
 	engine_audio.rewinding = _rewinding
 	engine_audio.update(dt, _state)
@@ -288,11 +294,11 @@ func _process(delta: float) -> void:
 	traffic_audio.active = _engine_on and running and not _paused and not _rewinding
 	traffic_audio.update(dt, g, _last_speed, _wetness)
 	if g != null and _engine_on and running and not _paused and not _rewinding:
-		_road_features(g)
+		_road_features(g, dt)
 	_update_scrape(dt)
 	# A hard stop pushes the world back a little so the tyres cut through.
 	if engine_audio.squeal_level > 0.2:
-		_duck_to(-6.0 * engine_audio.squeal_level)
+		_duck_to(-1.5 * engine_audio.squeal_level)
 	_update_duck(dt)
 
 
@@ -312,6 +318,14 @@ func _poll_music() -> void:
 
 
 func _read_world(g: Node, dt: float) -> void:
+	# Read the simulation directly; HUD refresh/order must not gate a 0.26 s
+	# tyre event or leave stale boost/brake flags in the audio director.
+	_last_speed = float(g.speed)
+	_boost = bool(g.boosting)
+	_braking = bool(g.braking)
+	_overheated = bool(g.overheated)
+	_slip = float(g.slip)
+	_wetness = float(g.wetness)
 	ambience.fog = float(g.fog_amount)
 	ambience.tod = float(g.time_of_day)
 	if g.has_method("get_night_factor"):
@@ -320,11 +334,6 @@ func _read_world(g: Node, dt: float) -> void:
 	var oh = g.get("overhead_amount")
 	ambience.overhead = clampf(float(oh) if oh != null else _overhead_api, 0.0, 1.0)
 	_overhead_api = maxf(0.0, _overhead_api - dt * 0.5)
-	# Lightning flash: remember when it struck to tell near from far thunder.
-	var lt := float(g.lightning)
-	if lt > _prev_lightning + 0.3:
-		_flash_t = _clock
-	_prev_lightning = lt
 	var px := float(g.player_x)
 	if _prev_px >= 0.0 and dt > 0.0:
 		_lateral = lerpf(_lateral, (px - _prev_px) / dt, minf(1.0, dt * 12.0))
@@ -340,33 +349,38 @@ func _read_world(g: Node, dt: float) -> void:
 		_prev_puddle = float(pc)
 
 
-func _road_features(g: Node) -> void:
+func _road_features(g: Node, dt := 1.0 / 60.0) -> void:
 	var scroll := float(g.scroll)
 	var py := float(g.player_y)
 	var ch := float(g.car_h)
 	var speed := _last_speed
 	if speed < 120.0:
+		_edge_gain = 0.0
+		rail_player.stop()
 		return
 	var sp = g.get("seam_period")
 	var period := float(sp) if sp != null else JOINT_PERIOD
 	# Concrete/tar joints under the front then the rear axle: "ta-dum".
 	var axle := [py - ch * 0.30, py + ch * 0.30]
-	var vol := -17.0 + clampf(speed / 1400.0, 0.0, 1.0) * 6.0 - _wetness * 3.0
+	var vol := -29.0 + clampf(speed / 1400.0, 0.0, 1.0) * 4.0 - _wetness * 3.0
 	for i in range(2):
 		var ph := fposmod(scroll - float(axle[i]), period)
 		if _joint_ph[i] >= 0.0 and ph < _joint_ph[i] - period * 0.5:
 			world_pool.play(BANK.stream("road/joint_%d" % i), vol, _rng.randf_range(0.92, 1.06), 0.0)
 		_joint_ph[i] = ph
-	# Guard-rail posts whoosh past when we drive in an edge lane.
-	var lanes := int(g.get("LANES")) if g.get("LANES") != null else 4
-	var lane := int(g.lane)
-	var rph := fposmod(scroll - py, RAIL_PERIOD)
-	if lane == 0 or lane == lanes - 1:
-		if _rail_ph >= 0.0 and rph < _rail_ph - RAIL_PERIOD * 0.5:
-			var side := -0.85 if lane == 0 else 0.85
-			world_pool.play(BANK.stream("road/rail_puff"), -21.0 + clampf(speed / 1500.0, 0.0, 1.0) * 6.0,
-				_rng.randf_range(0.85, 1.15) * (0.8 + speed / 3000.0), side)
-	_rail_ph = rph
+	# A quiet continuous boundary rush, based on actual distance to the rail.
+	# No repeated transient for every post and no burst when changing lanes.
+	var left := float(g.player_x) - float(g.road_x)
+	var right := float(g.road_x) + float(g.road_w) - float(g.player_x)
+	var edge := (1.0 - smoothstep(30.0, 130.0, minf(left, right))) * clampf(speed / 1300.0, 0.0, 1.0)
+	_edge_gain = lerpf(_edge_gain, edge, 1.0 - exp(-dt * 4.0))
+	if _edge_gain > 0.01:
+		if not rail_player.playing:
+			rail_player.play()
+		PAN.place(rail_player, -0.75 if left < right else 0.75, -32.0 + linear_to_db(_edge_gain))
+		rail_player.pitch_scale = 0.8 + clampf(speed / 3000.0, 0.0, 0.25)
+	elif rail_player.playing:
+		rail_player.stop()
 
 
 func _update_scrape(dt: float) -> void:
@@ -394,7 +408,7 @@ func _update_duck(dt: float) -> void:
 		_duck_hold -= dt
 	else:
 		_duck = lerpf(_duck, 0.0, minf(1.0, dt * 1.8))
-	var hold_nitro := -3.5 if _boost and _engine_on else 0.0
+	var hold_nitro := -1.0 if _boost and _engine_on else 0.0
 	var d := minf(_duck, hold_nitro)
 	for bus in BUS_BASE_DB:
 		var idx := AudioServer.get_bus_index(bus)
@@ -425,6 +439,8 @@ func play_engine() -> void:
 
 func stop_engine() -> void:
 	_engine_on = false
+	_edge_gain = 0.0
+	rail_player.stop()
 	_braking = false
 	_overheated = false
 	_rewinding = false
@@ -436,6 +452,8 @@ func stop_engine() -> void:
 
 
 func set_paused(p: bool) -> void:
+	if p:
+		rail_player.stop()
 	_paused = p
 	if music_player != null and music_player.playing:
 		music_player.volume_db = _music_db()
@@ -511,8 +529,8 @@ func crash() -> void:
 	_crash_layers(_rng.randf_range(-0.3, 0.3))
 
 
-func thunder() -> void:
-	ambience.thunder(_clock - _flash_t if _clock - _flash_t < 5.0 else 1.2)
+func thunder(delay := 1.2) -> void:
+	ambience.thunder(delay)
 
 
 func bump() -> void:

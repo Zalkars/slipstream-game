@@ -10,6 +10,8 @@ const RAIN := 2
 const STORM := 3
 const FOG := 4
 
+static var _cloud_outline := _make_cloud_outline()
+
 var font: Font
 var weather := CLEAR
 var night := false
@@ -72,60 +74,73 @@ static func draw_icon(ci: CanvasItem, c: Vector2, s: float, w: int, is_night: bo
 	match w:
 		CLEAR:
 			if is_night:
-				_moon(ci, c, r * 0.72, tint)
+				_moon(ci, c + Vector2(-r * 0.10, 0), r * 0.76, tint)
+				ci.draw_circle(c + Vector2(r * 0.58, -r * 0.43), r * 0.08, Color(0.83, 0.91, 1.0) * tint, true, -1.0, true)
 			else:
 				_sun(ci, c, r * 0.46, tint)
 		CLOUDY:
 			if is_night:
-				_moon(ci, c + Vector2(r * 0.28, -r * 0.30), r * 0.48, tint)
+				_moon(ci, c + Vector2(r * 0.40, -r * 0.40), r * 0.45, tint)
+				_cloud(ci, c + Vector2(-r * 0.08, r * 0.24), r * 0.80, Color(0.72, 0.81, 0.91) * tint)
 			else:
-				_sun(ci, c + Vector2(r * 0.30, -r * 0.30), r * 0.32, tint)
-			_cloud(ci, c + Vector2(-r * 0.08, r * 0.16), r * 0.82, _mul(Color(0.92, 0.94, 0.96), tint))
+				_cloud(ci, c + Vector2(r * 0.32, -r * 0.33), r * 0.66, Color(0.64, 0.75, 0.86) * tint)
+				_cloud(ci, c + Vector2(-r * 0.15, r * 0.19), r * 0.86, Color(0.91, 0.95, 1.0) * tint)
 		RAIN:
-			_cloud(ci, c + Vector2(0, -r * 0.22), r * 0.86, _mul(Color(0.80, 0.84, 0.88), tint))
+			_cloud(ci, c + Vector2(0, -r * 0.31), r * 0.90, Color(0.67, 0.78, 0.89) * tint)
 			for i in range(3):
-				var x := c.x - r * 0.42 + float(i) * r * 0.42
-				ci.draw_line(Vector2(x, c.y + r * 0.30), Vector2(x - r * 0.16, c.y + r * 0.78), _mul(Color(0.45, 0.75, 1.0), tint), maxf(2.0, s * 0.07), true)
+				var p := c + Vector2((float(i) - 1.0) * r * 0.46, r * (0.43 if i == 1 else 0.35))
+				ci.draw_line(p, p + Vector2(-r * 0.14, r * 0.32), Color(0.41, 0.76, 1.0) * tint, r * 0.14, true)
 		STORM:
-			_cloud(ci, c + Vector2(0, -r * 0.24), r * 0.86, _mul(Color(0.58, 0.62, 0.68), tint))
+			_cloud(ci, c + Vector2(0, -r * 0.34), r * 0.90, Color(0.54, 0.64, 0.77) * tint)
 			ci.draw_colored_polygon(PackedVector2Array([
-				c + Vector2(r * 0.06, r * 0.02), c + Vector2(-r * 0.30, r * 0.52), c + Vector2(-r * 0.02, r * 0.50),
-				c + Vector2(-r * 0.16, r * 0.98), c + Vector2(r * 0.32, r * 0.38), c + Vector2(r * 0.04, r * 0.40),
-			]), _mul(Color(1.0, 0.84, 0.26), tint))
+				c + Vector2(r * 0.02, 0.0), c + Vector2(-r * 0.32, r * 0.48), c + Vector2(-r * 0.02, r * 0.48),
+				c + Vector2(-r * 0.15, r * 0.89), c + Vector2(r * 0.33, r * 0.31), c + Vector2(r * 0.08, r * 0.31),
+			]), Color(1.0, 0.80, 0.22) * tint)
 		_:
+			_cloud(ci, c + Vector2(0.0, -r * 0.38), r * 0.70, Color(0.66, 0.75, 0.84) * tint)
 			for i in range(3):
-				var y := c.y - r * 0.44 + float(i) * r * 0.44
-				var inset := r * (0.16 if i == 1 else 0.0)
-				ci.draw_line(Vector2(c.x - r * 0.80 + inset, y), Vector2(c.x + r * 0.80 - inset, y), _mul(Color(0.80, 0.84, 0.86), tint), maxf(3.0, s * 0.11), true)
-
-
-static func _mul(a: Color, b: Color) -> Color:
-	return Color(a.r * b.r, a.g * b.g, a.b * b.b, a.a * b.a)
+				var y := c.y + r * (0.19 + float(i) * 0.28)
+				var inset := r * (0.19 if i == 1 else 0.0)
+				ci.draw_line(Vector2(c.x - r * 0.77 + inset, y), Vector2(c.x + r * 0.77 - inset, y), Color(0.86, 0.92, 0.96) * tint, r * 0.12, true)
 
 
 static func _sun(ci: CanvasItem, c: Vector2, r: float, tint: Color) -> void:
-	var col := _mul(Color(1.0, 0.80, 0.26), tint)
+	var col := Color(1.0, 0.79, 0.28) * tint
 	for i in range(8):
 		var d := Vector2.from_angle(TAU * float(i) / 8.0)
-		ci.draw_line(c + d * r * 1.35, c + d * r * 1.85, col, maxf(2.0, r * 0.22), true)
-	ci.draw_circle(c, r, col)
-	ci.draw_circle(c - Vector2(r, r) * 0.25, r * 0.45, _mul(Color(1.0, 0.92, 0.55), tint))
+		ci.draw_line(c + d * r * 1.40, c + d * r * 1.87, col, r * 0.20, true)
+	ci.draw_circle(c, r, col, true, -1.0, true)
 
 
 static func _moon(ci: CanvasItem, c: Vector2, r: float, tint: Color) -> void:
-	# Crescent: the left half of a disc minus a half-ellipse inside it.
 	var pts := PackedVector2Array()
-	var n := 16
-	for i in range(n + 1):
-		pts.append(c + Vector2.from_angle(lerpf(PI * 0.5, PI * 1.5, float(i) / float(n))) * r)
-	for i in range(1, n):
-		var a := lerpf(PI * 1.5, PI * 0.5, float(i) / float(n))
-		pts.append(c + Vector2(cos(a) * r * 0.42, sin(a) * r))
-	ci.draw_colored_polygon(pts, _mul(Color(0.96, 0.92, 0.74), tint))
+	for i in range(25):
+		var a := lerpf(PI * 0.32, PI * 1.68, float(i) / 24.0)
+		pts.append(c + Vector2.from_angle(a - 0.36) * r)
+	for i in range(1, 20):
+		var y := lerpf(-0.844, 0.844, float(i) / 20.0)
+		var x := 0.535 - 0.79 * sqrt(1.0 - pow(y / 0.844, 2.0))
+		pts.append(c + Vector2(x, y).rotated(-0.36) * r)
+	ci.draw_colored_polygon(pts, Color(0.87, 0.93, 1.0) * tint)
 
 
 static func _cloud(ci: CanvasItem, c: Vector2, r: float, col: Color) -> void:
-	ci.draw_circle(c + Vector2(-r * 0.42, r * 0.12), r * 0.40, col)
-	ci.draw_circle(c + Vector2(0.0, -r * 0.12), r * 0.52, col)
-	ci.draw_circle(c + Vector2(r * 0.46, r * 0.10), r * 0.40, col)
-	Art.rr(ci, Rect2(c.x - r * 0.82, c.y + r * 0.02, r * 1.64, r * 0.48), col, r * 0.24)
+	var points := PackedVector2Array()
+	for p in _cloud_outline:
+		points.append(c + p * r)
+	ci.draw_colored_polygon(points, col)
+
+
+static func _make_cloud_outline() -> PackedVector2Array:
+	var curve := Curve2D.new()
+	curve.add_point(Vector2(-0.94, 0.19), Vector2.ZERO, Vector2(0, -0.24))
+	curve.add_point(Vector2(-0.52, -0.20), Vector2(-0.24, 0), Vector2(0.06, -0.25))
+	curve.add_point(Vector2(-0.07, -0.62), Vector2(-0.23, 0), Vector2(0.25, 0))
+	curve.add_point(Vector2(0.41, -0.24), Vector2(-0.07, -0.24), Vector2(0.26, -0.05))
+	curve.add_point(Vector2(0.94, 0.14), Vector2(0, -0.25), Vector2(0, 0.23))
+	curve.add_point(Vector2(0.53, 0.52), Vector2(0.24, 0), Vector2(-0.22, 0))
+	curve.add_point(Vector2(-0.53, 0.52), Vector2(0.22, 0), Vector2(-0.22, 0))
+	curve.add_point(Vector2(-0.94, 0.19), Vector2(0, 0.22))
+	var points := curve.tessellate(4, 6.0)
+	points.resize(points.size() - 1)
+	return points

@@ -18,7 +18,7 @@ extends Node2D
 #   screen drops lens sprites (Medium) or refraction of the frame (High+);
 #                drops gather and run down at low speed, get blown away fast,
 #                bursts in storms and when overtaking through spray.
-#   lightning    a shadow-casting directional flash plus the bolt.
+#   lightning    a brief flash plus the bolt.
 
 const RAIN_SHADER := """
 shader_type canvas_item;
@@ -189,6 +189,8 @@ const DROP_MAX_DRIFT := 0.28  # maximum lateral speed relative to vertical speed
 const DROP_RESPONSE := 3.4
 var _drop_spawn := 0.0
 var _last_over := {}
+var _spray_scroll := 0.0
+var _spray_clock := -1.0
 
 
 func setup(p_game, p_stack) -> void:
@@ -272,14 +274,13 @@ func setup(p_game, p_stack) -> void:
 	_drop_mat.shader = dsh
 	_drop_layer.material = _drop_mat
 	stack.overlay.add_child(_drop_layer)
-	# Lightning lights everything for a moment, with shadows from all objects.
+	# A brief overhead flash illuminates the road and the rain.
 	_flash_light = DirectionalLight2D.new()
 	_flash_light.name = "LightningFlash"
 	_flash_light.color = Color(0.80, 0.86, 1.0)
 	_flash_light.height = 0.55
 	_flash_light.rotation = deg_to_rad(28.0)
 	_flash_light.range_item_cull_mask = RenderStack.MASK_ROAD | RenderStack.MASK_OBJECTS | RenderStack.MASK_AIR
-	_flash_light.shadow_item_cull_mask = 1
 	_flash_light.enabled = false
 	add_child(_flash_light)
 
@@ -378,8 +379,7 @@ func frame(dt: float) -> void:
 	var fl: float = g.lightning
 	_flash_light.enabled = fl > 0.03
 	if _flash_light.enabled:
-		_flash_light.energy = fl * 1.4 * (0.72 + 0.28 * sin(float(g.t) * 83.0))
-		_flash_light.shadow_enabled = int(params.get("shadow_lights", 0)) > 0
+		_flash_light.energy = fl * 0.80
 	_drop_layer.queue_redraw()
 
 
@@ -388,46 +388,73 @@ func frame(dt: float) -> void:
 func _update_spray(dt: float) -> void:
 	var g = game
 	var wet: float = g.wetness
+	var clock: float = g.t
+	var scroll: float = g.scroll
+	if g.rewinding or (_spray_clock >= 0.0 and (clock < _spray_clock or scroll < _spray_scroll - 0.5)):
+		reset_road_spray()
+	var elapsed := clampf(clock - _spray_clock, 0.0, 0.1) if _spray_clock >= 0.0 else minf(dt, 0.05)
+	if g.paused or g.rewinding:
+		elapsed = 0.0
+	_spray_clock = clock
+	_spray_scroll = scroll
 	for i in range(mist.size() - 1, -1, -1):
 		var m: Dictionary = mist[i]
-		m.life -= dt
+		m.life -= elapsed
 		if m.life <= 0.0:
 			mist.remove_at(i)
 			continue
-		m.p += m.v * dt
-		m.v *= pow(0.2, dt)
-	if wet < 0.08:
+		var decay := exp(-elapsed * 2.5)
+		m.road_p += Vector2(m.v) * ((1.0 - decay) / 2.5)
+		m.p = Vector2(m.road_p) + Vector2(0.0, scroll)
+		m.v *= decay
+	# A damp surface has no water film to throw. Water spray must not look
+	# like permanent tyre smoke in dry weather, fog, or after light dampness.
+	if wet < 0.35 or elapsed <= 0.0 or g.rewinding:
 		return
 	var cap := 160 if int(params.get("level", 1)) >= 2 else 90
 	var spd: float = g.speed if g.running else float(g.DEMO_SPEED)
 	var speed_k := clampf(spd / maxf(1.0, float(g.top_speed)), 0.2, 1.3)
-	# Every car throws a plume from its rear wheels.
+	var film := smoothstep(0.35, 0.90, wet)
+	# Detached droplets stay in road space. They trail a moving traffic car
+	# instead of travelling upwards through it at an unrelated screen speed.
 	for c in g.cars:
 		var cy := float(c.y)
 		if cy < -100.0 or cy > g.H + 80.0:
 			continue
-		if rng.randf() < wet * 0.5 * dt * 60.0 * 0.25 and mist.size() < cap:
+		var vehicle_speed := float(c.get("cur_speed", spd))
+		if rng.randf() < film * elapsed * 7.0 and mist.size() < cap and vehicle_speed > 180.0:
 			var side := -1.0 if rng.randf() < 0.5 else 1.0
-			mist.append({"p": Vector2(float(c.x) + side * float(c.w) * 0.32, cy + float(c.h) * 0.48),
-				"v": Vector2(side * rng.randf_range(10.0, 40.0), rng.randf_range(60.0, 160.0) * speed_k),
-				"life": 0.6, "max": 0.6, "size": rng.randf_range(16.0, 30.0) * float(c.w) / float(g.car_w)})
+			_spawn_mist(Vector2(float(c.x), cy) + Vector2(side * float(c.w) * 0.44, float(c.h) * 0.30).rotated(float(c.get("yaw", 0.0))),
+				Vector2(side * rng.randf_range(12.0, 30.0), -vehicle_speed * 0.20), 0.42,
+				rng.randf_range(6.0, 11.0) * float(c.w) / float(g.car_w))
 	if g.running and not g.demo and mist.size() < cap:
 		for side in [-1.0, 1.0]:
-			if rng.randf() < wet * speed_k * dt * 60.0 * 0.45:
-				mist.append({"p": Vector2(g.player_x + side * g.car_w * 0.34, g.player_y + g.car_h * 0.5),
-					"v": Vector2(side * rng.randf_range(20.0, 60.0), spd * rng.randf_range(0.25, 0.45)),
-					"life": 0.7, "max": 0.7, "size": rng.randf_range(22.0, 40.0)})
+			if rng.randf() < film * speed_k * elapsed * 10.0:
+				var wheel: int = 2 if side < 0.0 else 3
+				_spawn_mist(g.contact_fx._wheel_pos(wheel),
+					Vector2(side * rng.randf_range(18.0, 35.0), -spd * 0.20), 0.45, rng.randf_range(7.0, 12.0))
 		# Driving through a puddle throws water out to both sides.
 		if puddle_level > 0.2:
 			var over := _over_puddle(g.player_x, g.player_y)
 			if over != -1 and not _last_over.has(over):
 				for k in range(18):
 					var s := -1.0 if k % 2 == 0 else 1.0
-					mist.append({"p": Vector2(g.player_x + s * g.car_w * 0.4, g.player_y + rng.randf_range(-20.0, 40.0)),
-						"v": Vector2(s * rng.randf_range(160.0, 380.0), rng.randf_range(-60.0, 160.0)),
-						"life": 0.55, "max": 0.55, "size": rng.randf_range(10.0, 22.0)})
+					_spawn_mist(Vector2(g.player_x + s * g.car_w * 0.4, g.player_y + rng.randf_range(-20.0, 40.0)),
+						Vector2(s * rng.randf_range(160.0, 380.0), -spd * 0.2), 0.55, rng.randf_range(8.0, 15.0))
 				_burst_drops(6)
 			_last_over = {} if over == -1 else {over: true}
+
+
+func reset_road_spray() -> void:
+	mist.clear()
+	_last_over.clear()
+	_spray_clock = -1.0
+	_spray_scroll = 0.0
+
+
+func _spawn_mist(position: Vector2, velocity: Vector2, life: float, size: float) -> void:
+	mist.append({"p": position, "road_p": position - Vector2(0.0, game.scroll),
+		"v": velocity, "life": life, "max": life, "size": size})
 
 
 func _over_puddle(x: float, y: float) -> int:
@@ -450,7 +477,7 @@ func paint_spray(ci: CanvasItem) -> void:
 	for m in mist:
 		var k: float = float(m.life) / float(m.max)
 		var r: float = float(m.size) * (1.6 - k * 0.6)
-		var a := 0.20 * k * float(g.wetness)
+		var a := 0.11 * k * float(g.wetness)
 		ci.draw_texture_rect(tex, Rect2(m.p - Vector2(r, r * 0.8), Vector2(r * 2.0, r * 1.6)), false, Color(0.86, 0.90, 0.96, a))
 	# Game's own particles (brake smoke, spray, debris), drawn as soft lit
 	# puffs so the spray glows inside headlight beams.
@@ -668,16 +695,17 @@ func paint_drops(ci: CanvasItem) -> void:
 
 func paint_lightning(ci: CanvasItem) -> void:
 	var g = game
-	var flash_a: float = g.lightning * (0.72 + 0.28 * sin(float(g.t) * 83.0))
+	var flash_a: float = g.lightning
 	if flash_a <= 0.02:
 		return
-	for b in g.lightning_branches:
-		ci.draw_polyline(b, Color(0.74, 0.84, 1.0, 0.30 * flash_a), 4.0, true)
-		ci.draw_polyline(b, Color(0.96, 0.99, 1.0, 0.72 * flash_a), 1.4, true)
-	if g.lightning_bolt.size() >= 2:
-		ci.draw_polyline(g.lightning_bolt, Color(0.60, 0.76, 1.0, 0.24 * flash_a), 12.0, true)
-		ci.draw_polyline(g.lightning_bolt, Color(0.86, 0.93, 1.0, 0.66 * flash_a), 5.0, true)
-		ci.draw_polyline(g.lightning_bolt, Color(1.0, 1.0, 1.0, 0.95 * flash_a), 1.8, true)
+	ci.draw_set_transform(Vector2(g._sx, g._sy + g.scroll - g.lightning_scroll))
+	for branch: PackedVector2Array in g.lightning_branches:
+		for i in range(1, branch.size()):
+			var strength := lerpf(0.65, 0.14, float(i - 1) / float(branch.size() - 2))
+			ci.draw_line(branch[i - 1], branch[i], Color(0.82, 0.90, 1.0, flash_a * strength), 1.2, true)
+	ci.draw_polyline(g.lightning_bolt, Color(0.62, 0.76, 1.0, 0.28 * flash_a), 5.0, true)
+	ci.draw_polyline(g.lightning_bolt, Color(0.94, 0.97, 1.0, flash_a), 2.0, true)
+	ci.draw_set_transform(Vector2.ZERO)
 
 
 func paint_lightning_bloom(ci: CanvasItem) -> void:
@@ -685,4 +713,7 @@ func paint_lightning_bloom(ci: CanvasItem) -> void:
 	var flash_a: float = g.lightning
 	if flash_a <= 0.02 or g.lightning_bolt.size() < 2:
 		return
-	ci.draw_polyline(g.lightning_bolt, Color(0.7, 0.8, 1.0, flash_a), 14.0, true)
+	# The bloom composite already follows screen shake.
+	ci.draw_set_transform(Vector2(0.0, g.scroll - g.lightning_scroll))
+	ci.draw_polyline(g.lightning_bolt, Color(0.62, 0.75, 1.0, flash_a * 0.72), 8.0, true)
+	ci.draw_set_transform(Vector2.ZERO)
