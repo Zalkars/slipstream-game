@@ -485,6 +485,14 @@ func check_main_duel_and_daily_rewards() -> void:
 	main._on_challenge_code_edited(ChallengeCodec.format_share_message(duel, imported))
 	check(not main.ch_accept_btn.disabled and main.incoming_challenge_code == imported, "Full codes continue to import offline")
 	main._start_duel_challenge()
+	# Duels force the baked 3D cars even in a 2D session, and that session now
+	# decodes the atlases lazily: give the background load its frames instead
+	# of blocking the race start.
+	var art_frames := 0
+	while not main.game.race_art.is_enabled() and art_frames < 900:
+		main.game.refresh_car_art()
+		await get_tree().process_frame
+		art_frames += 1
 	var expected: Dictionary = main.game.race_art.take(Cars.get_car(0))
 	check(main.game.use_3d_cars and not expected.is_empty(), "Duels use baked 3D even with the normal 2D preference")
 	for replay in range(3):

@@ -5,6 +5,8 @@ From the repository root with Godot 4 on PATH:
 ```powershell
 godot --headless --path godot --editor --import
 godot --headless --path godot res://tests/RaceRegression.tscn
+godot --headless --path godot res://tests/SwipeRegression.tscn
+godot --headless --path godot res://tests/GarageRegression.tscn
 godot --headless --path godot res://tests/RewardsRegression.tscn
 godot --headless --path godot res://tests/FeaturesRegression.tscn
 godot --headless --path godot res://tests/FixesRegression.tscn
@@ -58,6 +60,13 @@ GPU, render-system CPU, `Game._draw` CPU, draw calls per preset).
 
 `RaceRegression` covers touch ownership and cancellation, pause/resume, focus
 loss, tutorial timing and hints, traffic appearances, and 2D/3D atlas lifetimes.
+
+`SwipeRegression` checks held sideways steering at 30/60/120/144 FPS,
+L-shaped brake-and-steer gestures, reversing and returning to neutral without
+lifting, touch ownership, cancellation, pause, control-mode changes and crashes.
+`GarageRegression` reproduces a narrow startup layout before restoring the
+phone width and changing banner heights. Every car's preview and purchase/drive
+actions must fit after the wrapped labels settle. It uses the persistence-free fixture.
 
 `RewardsRegression` covers repeated coin collection and real tutorial rewinds,
 equal slipstream scores and particle emission over equal durations at

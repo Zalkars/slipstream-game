@@ -5,6 +5,8 @@ extends Node
 #         to be an unparented Node and leaked one instance per Game).
 #   O08 - an empty moving road must not keep re-rendering its decal viewport;
 #         the first tyre mark after that must still reach the buffer.
+#   O01 - a 2D session must not keep the preloaded 3D atlases (256 MiB), and
+#         switching to 3D must not block the frame while they decode.
 
 var failures := 0
 
@@ -21,7 +23,8 @@ func _ready() -> void:
 func run() -> void:
 	await check_game_cycles()
 	await check_empty_road_buffer()
-	print("[lifecycle] %d Game create/free cycles, empty road buffer: %s" % [
+	await check_atlas_ownership()
+	print("[lifecycle] %d Game create/free cycles, empty road buffer, atlas ownership: %s" % [
 		CYCLES, "PASS" if failures == 0 else "FAIL (%d)" % failures])
 	get_tree().quit(1 if failures else 0)
 
@@ -103,3 +106,41 @@ func check_empty_road_buffer() -> void:
 func _painted(rb: RoadBuffer) -> void:
 	rb._clears.clear()
 	rb._strokes.clear()
+
+
+# O01: an unclaimed preload used to hold every atlas page (256 MiB) for the
+# whole session, and enabling 3D blocked while the pages decoded.
+func check_atlas_ownership() -> void:
+	RaceArt.preload_pages()
+	var guard := 0
+	while not RaceArt.pages_ready() and guard < 2400:
+		await get_tree().process_frame
+		guard += 1
+	check(RaceArt.pages_ready(), "The splash preload finishes")
+	check(RaceArt.pending_count() > 0, "An unclaimed preload is tracked, not lost")
+	var left := RaceArt.release_finished()
+	while left > 0 and guard < 4800:
+		await get_tree().process_frame
+		left = RaceArt.release_finished()
+		guard += 1
+	check(left == 0, "A finished preload is released instead of staying resident")
+	check(not RaceArt.pages_ready(), "Released pages are not kept by the loader")
+
+	var art := RaceArt.new()
+	add_child(art)
+	RaceArt.preload_pages()
+	var t0 := Time.get_ticks_usec()
+	var ready_now := art.set_enabled(true)
+	var took := (Time.get_ticks_usec() - t0) / 1000.0
+	check(not ready_now, "Requesting 3D starts a background load instead of blocking")
+	check(took < 16.0, "Requesting 3D must not block the frame (%.1f ms)" % took)
+	var waited := 0
+	while not art.is_enabled() and waited < 2400:
+		art.set_enabled(true)
+		await get_tree().process_frame
+		waited += 1
+	check(art.is_enabled(), "3D turns on once the pages are decoded")
+	check(art._pages.size() == RaceArt.PAGE_COUNT, "Every colour page is taken")
+	art.set_enabled(false)
+	check(not art.is_enabled(), "Switching to 2D releases the pages")
+	art.free()

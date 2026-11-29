@@ -344,6 +344,12 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_sync_ads_banner()
+	# A 2D session without a friend duel never draws the baked 3D cars, so the
+	# pages decoded by the splash are taken and dropped instead of staying
+	# resident for the whole session. Safe to call every frame: it only looks
+	# at the list of requests that nobody has claimed.
+	if game != null and not cars_3d and loaded_duel.is_empty():
+		RaceArt.release_finished()
 	if revive_open and not _revive_watching and not AdsService.fullscreen:
 		_revive_t = maxf(0.0, _revive_t - delta)
 		if revive_count_label != null:
@@ -610,6 +616,9 @@ func _hide_how() -> void:
 
 func _show_settings(from_pause: bool) -> void:
 	Sfx.click()
+	# The car mode can be switched here, so the 3D atlases start decoding now:
+	# switching then takes them instead of freezing the tap for a second.
+	RaceArt.preload_pages()
 	settings_from_pause = from_pause
 	pause_panel.visible = false
 	if not from_pause:
@@ -3017,6 +3026,9 @@ func _set_cars_3d(on: bool) -> void:
 	if cars_3d == on:
 		return
 	Sfx.click()
+	if on:
+		# Decode in the background; Game switches as soon as the pages are in.
+		RaceArt.preload_pages()
 	cars_3d = on
 	if game != null:
 		game.use_3d_cars = on
@@ -3701,6 +3713,8 @@ func show_challenges() -> void:
 	show_menu()
 	_hide_screens()
 	Sfx.click()
+	# Friend duels always drive the baked 3D cars, even with the 2D preference.
+	RaceArt.preload_pages()
 	challenges_panel.visible = true
 	_refresh_challenges_ui()
 

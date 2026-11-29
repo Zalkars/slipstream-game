@@ -49,58 +49,139 @@ var _lit_pages: Array = []  # CanvasTexture(diffuse + normal) per page, or null
 var normal_maps := true
 var _env: Environment
 
+# Atlas pages requested by preload_pages() that nobody has claimed yet. A
+# threaded request keeps its decoded pages alive until load_threaded_get()
+# takes them, so an unclaimed preload held all twelve pages (256 MiB) even
+# when the session drew painted 2D cars.
+static var _pending: Array = []
+
 # Decodes the atlas pages on the loader threads. The splash calls this as soon
 # as it appears, so mounting the menu only creates the textures instead of
 # paying for 12 x 2048² PNG decodes inside one frame.
 static func preload_pages() -> void:
-	_request(SPRITES_PATH)
+	for path: String in atlas_paths():
+		_request(path)
+
+
+static func atlas_paths() -> Array:
+	var out := [SPRITES_PATH]
 	for i in range(PAGE_COUNT):
-		_request(COLOR_PAGE % i)
-		_request(NORMAL_PAGE % i)
+		out.append(COLOR_PAGE % i)
+		out.append(NORMAL_PAGE % i)
+	return out
 
 
 static func _request(path: String) -> void:
-	if ResourceLoader.has_cached(path) or not ResourceLoader.exists(path):
+	if not ResourceLoader.exists(path):
+		_pending.erase(path)
 		return
-	ResourceLoader.load_threaded_request(path)
+	if _pending.has(path):
+		return
+	if ResourceLoader.has_cached(path):
+		# A plain load already owns it (offline baker, tests, a previous switch).
+		return
+	_pending.append(path)
+	if ResourceLoader.load_threaded_request(path) != OK:
+		_pending.erase(path)
+
+
+# True when the entries script and every page can be taken without waiting.
+static func pages_ready() -> bool:
+	for path: String in atlas_paths():
+		if ResourceLoader.has_cached(path):
+			continue
+		if ResourceLoader.load_threaded_get_status(path) != ResourceLoader.THREAD_LOAD_LOADED:
+			return false
+	return true
+
+
+# Requests that still hold their pages: still decoding, or decoded but not
+# claimed. Zero means the preload keeps nothing extra in memory.
+static func pending_count() -> int:
+	var n := 0
+	for path: String in _pending.duplicate():
+		match ResourceLoader.load_threaded_get_status(path):
+			ResourceLoader.THREAD_LOAD_LOADED, ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+				n += 1
+			_:
+				_pending.erase(path)
+	return n
+
+
+# Takes and drops every finished request, so the pages die with the last
+# reference. Never blocks: requests that are still decoding stay for the next
+# frame. Returns how many requests are left.
+static func release_finished() -> int:
+	for path: String in _pending.duplicate():
+		var state := ResourceLoader.load_threaded_get_status(path)
+		if state == ResourceLoader.THREAD_LOAD_LOADED:
+			ResourceLoader.load_threaded_get(path)
+			_pending.erase(path)
+		elif state == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE or state == ResourceLoader.THREAD_LOAD_FAILED:
+			_pending.erase(path)
+	return _pending.size()
 
 
 # Uses the request started by preload_pages() when there is one, so the entries
 # script is compiled on a loader thread instead of in the menu's mount frame.
+# A request that is still decoding returns null instead of blocking the frame.
 static func _script(path: String) -> Script:
 	var state := ResourceLoader.load_threaded_get_status(path)
-	if state == ResourceLoader.THREAD_LOAD_IN_PROGRESS or state == ResourceLoader.THREAD_LOAD_LOADED:
+	if state == ResourceLoader.THREAD_LOAD_LOADED:
+		_pending.erase(path)
 		return ResourceLoader.load_threaded_get(path) as Script
+	if state == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		return null
 	return load(path) as Script
 
 
-# A page requested by preload_pages() is usually decoded by the time the menu
-# mounts; the plain load() keeps the offline baker and tests working.
+# A page requested by preload_pages() is claimed here when it is ready; the
+# plain load() keeps the offline baker and tests working.
 static func _page(path: String) -> Texture2D:
-	if ResourceLoader.has_cached(path):
-		return load(path)
 	var state := ResourceLoader.load_threaded_get_status(path)
-	if state == ResourceLoader.THREAD_LOAD_IN_PROGRESS or state == ResourceLoader.THREAD_LOAD_LOADED:
-		var loaded := ResourceLoader.load_threaded_get(path) as Texture2D
-		if loaded != null:
-			return loaded
+	if state == ResourceLoader.THREAD_LOAD_LOADED:
+		_pending.erase(path)
+		return ResourceLoader.load_threaded_get(path) as Texture2D
+	if state == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		return null
 	return load(path)
 
 
-# Load only when 3D is selected; the caller enables this before the race.
-func set_enabled(enabled: bool) -> void:
+# Load only when 3D is selected; the caller enables this before the race and
+# retries while the pages are still decoding.
+func set_enabled(enabled: bool) -> bool:
 	if not enabled:
 		_cache.clear()
 		_pages.clear()
 		_lit_pages.clear()
-		return
+		return true
 	if not _pages.is_empty():
-		return
+		return true
+	if not pages_ready() and pending_count() > 0:
+		# The splash or a prefetch is still decoding: keep the main thread free
+		# and let the caller retry on its next frame.
+		preload_pages()
+		return false
+	return _build_pages()
+
+
+# Takes the pages and the entries. Without a request in flight (the offline
+# baker, a test, or a switch back to 3D with nothing prefetched) this falls back
+# to the plain blocking load.
+func _build_pages() -> bool:
 	var sprites = _script(SPRITES_PATH)
 	if sprites == null:
-		return
+		preload_pages()
+		return false
 	for path: String in sprites.PAGES:
 		var diffuse: Texture2D = _page(path)
+		if diffuse == null:
+			# A page that is not ready yet: drop the partial build and retry
+			# from the caller's next frame instead of drawing half the cars.
+			_pages.clear()
+			_lit_pages.clear()
+			preload_pages()
+			return false
 		_pages.append(diffuse)
 		var npath := NORMAL_PAGE % (_pages.size() - 1)
 		if ResourceLoader.exists(npath):
@@ -117,6 +198,11 @@ func set_enabled(enabled: bool) -> void:
 		_cache[key] = {"page": int(entry[0]),
 			"region": Rect2(entry[1], entry[2], entry[3], entry[4]),
 			"w": int(entry[3]), "h": int(entry[4])}
+	return true
+
+
+func is_enabled() -> bool:
+	return not _pages.is_empty()
 
 
 func _build() -> void:

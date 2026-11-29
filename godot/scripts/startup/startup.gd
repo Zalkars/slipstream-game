@@ -1,6 +1,7 @@
 extends CanvasLayer
 
 const MAIN_SCENE := "res://scenes/Main.tscn"
+const SAVE_PATH := "user://slipstream.cfg"
 const StartupVisual = preload("res://scripts/startup/startup_visual.gd")
 const REVEAL_TIME := 2.15
 const COVER_HANDOFF_TIME := 2.05
@@ -40,6 +41,18 @@ func _release_android_cover() -> void:
 		cover.dismiss(activity)
 
 
+# The saved car mode decides whether this session draws the baked 3D cars. A
+# friend duel uses them even with the 2D preference, so its code counts as 3D:
+# the challenges screen prefetches on top of this when the player opens it.
+func _wants_3d_at_start() -> bool:
+	var cf := ConfigFile.new()
+	if cf.load(SAVE_PATH) != OK:
+		return true
+	if bool(cf.get_value("display", "cars_3d", true)):
+		return true
+	return str(cf.get_value("challenge", "incoming_code", "")) != ""
+
+
 func _begin_load() -> void:
 	if _retry != null:
 		_retry.hide()
@@ -49,9 +62,11 @@ func _begin_load() -> void:
 		return
 	# Overlap the expensive one-off work with the scene load: the car atlases
 	# decode on the loader threads and the music loop renders on a worker, so
-	# neither lands as a stall on the menu's first frames.
+	# neither lands as a stall on the menu's first frames. A session that draws
+	# painted 2D cars does not decode them at all: an unclaimed preload keeps
+	# 256 MiB of textures resident for as long as it lives.
 	var RaceArt = load("res://scripts/race_art.gd")
-	if RaceArt != null:
+	if RaceArt != null and _wants_3d_at_start():
 		RaceArt.preload_pages()
 	if Sfx.has_method("prewarm_music"):
 		Sfx.prewarm_music()

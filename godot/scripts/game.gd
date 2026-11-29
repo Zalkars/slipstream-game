@@ -1211,6 +1211,9 @@ func _process(delta: float) -> void:
 	# The fixed simulation can run twice per displayed frame; the HUD is text
 	# and styling, so it is rebuilt once per frame with the latest values.
 	_flush_hud()
+	# 3D was requested while the atlases were still decoding (2D session, a
+	# duel or the settings toggle): take them the moment they are ready.
+	refresh_car_art()
 	_sx = 0.0
 	_sy = 0.0
 	if shake > 0.2:
@@ -1222,6 +1225,15 @@ func _process(delta: float) -> void:
 	if render_stack != null:
 		render_stack.frame(delta)
 	queue_redraw()
+
+
+# The baked 3D atlases may still be decoding when 3D is requested (a 2D
+# session that starts a duel, or the settings toggle). Takes them as soon as
+# they are ready; also called by tests that drive the simulation without
+# letting this node process.
+func refresh_car_art() -> void:
+	if use_3d_cars and race_art != null and not race_art.is_enabled():
+		race_art.set_enabled(true)
 
 
 func _advance_simulation(dt: float) -> void:
