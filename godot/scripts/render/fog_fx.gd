@@ -155,12 +155,15 @@ func setup(p_game, p_stack) -> void:
 
 
 func _exit_tree() -> void:
-	if vp != null:
+	# The viewport and the overlay are children of the stack, so they go away
+	# with it; drop them here too when only this system is removed.
+	if is_instance_valid(vp):
 		vp.queue_free()
-	if view != null:
+	if is_instance_valid(view):
 		view.queue_free()
-	if mat != null:
-		mat = null
+	vp = null
+	view = null
+	mat = null
 
 
 

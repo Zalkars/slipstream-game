@@ -18,6 +18,7 @@ godot --headless --path godot res://tests/BrakeRegression.tscn
 godot --headless --path godot res://tests/SmokeRegression.tscn
 godot --headless --path godot res://tests/DrivingFxRegression.tscn
 godot --headless --path godot res://tests/BrandRegression.tscn
+godot --headless --path godot res://tests/LifecycleRegression.tscn
 ```
 
 `GfxRegression` (0.8.0) covers the graphics preset table, the Auto benchmark

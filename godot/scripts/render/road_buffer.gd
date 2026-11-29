@@ -30,6 +30,12 @@ var _dirty := false
 # bottom, the buffer is empty on screen and the quad is not drawn at all.
 var _min_v := INF
 var _pending_min := INF  # strokes queued this frame
+# True while the buffer can still show something: set when marks are painted,
+# cleared once a whole ring of road has scrolled past the newest mark (every
+# row has been under the wipe line by then).
+var _has_content := false
+var _content_scroll := 0.0
+var update_passes := 0  # QA: how often the viewport was re-rendered
 
 
 func setup(p_x0: float, p_width: float, screen_h: float, p_scale: float) -> void:
@@ -105,8 +111,22 @@ func update(scroll: float) -> void:
 		# Rewind, a new run or a huge jump: the stored marks no longer match
 		# the road under them.
 		_full_clear = true
+	if _has_content and scroll - _content_scroll > ring_h:
+		# Everything painted has passed the wipe line: the ring is transparent.
+		_has_content = false
+		_min_v = INF
 	_min_v = _pending_min if _full_clear else minf(_min_v, _pending_min)
 	_pending_min = INF
+	var has_strokes := not _strokes.is_empty()
+	if not _full_clear and not has_strokes and not _has_content:
+		# Empty moving road: nothing to wipe ahead and nothing to show, so the
+		# viewport stays idle instead of re-rendering bare rows every frame.
+		_cleared_top = minf(_cleared_top, -scroll - AHEAD)
+		_last_scroll = scroll
+		return
+	if has_strokes and not _has_content:
+		# First mark after an empty stretch wipes the stale rows it may land on.
+		_full_clear = true
 	if _full_clear:
 		_cleared_top = -scroll - AHEAD
 		_clears.clear()
@@ -116,12 +136,17 @@ func update(scroll: float) -> void:
 			_clears.append([new_top, _cleared_top])
 			_cleared_top = new_top
 	_last_scroll = scroll
-	var work := _full_clear or not _clears.is_empty() or not _strokes.is_empty()
+	var full := _full_clear
+	var work := full or not _clears.is_empty() or has_strokes
 	if work:
-		vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE if _full_clear else SubViewport.CLEAR_MODE_NEVER
+		vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ONCE if full else SubViewport.CLEAR_MODE_NEVER
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_full_clear = false
 		_dirty = true
+		update_passes += 1
+		if has_strokes:
+			_has_content = true
+			_content_scroll = scroll
 		_clear_layer.queue_redraw()
 		_stroke_layer.queue_redraw()
 	elif _dirty:
@@ -136,6 +161,7 @@ func clear_all() -> void:
 	_strokes.clear()
 	_min_v = INF
 	_pending_min = INF
+	_has_content = false
 
 
 # Shows the buffer: the visible screen rows map to at most two ring segments.

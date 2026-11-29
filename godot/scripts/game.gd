@@ -380,6 +380,11 @@ func _setup_render() -> void:
 	lighting_fx.setup(self, render_stack)
 	render_stack.add_system(lighting_fx)
 	fog_fx = FogFx.new()
+	fog_fx.name = "FogFx"
+	# FogFx owns a viewport and an overlay child of the stack, so it has to be
+	# inside the tree: an unparented Node is never freed and every created Game
+	# used to leave one behind.
+	render_stack.add_child(fog_fx)
 	fog_fx.setup(self, render_stack)
 	render_stack.add_system(fog_fx)
 	weather_fx = WeatherFx.new()
@@ -1194,8 +1199,18 @@ func spawn_tutorial_car(target_lane: int) -> void:
 
 # --- simulation -------------------------------------------------------------
 
+# HUD emission budget: the values are gathered by the simulation and sent once
+# per displayed frame, never once per fixed step.
+var _hud_dirty := false
+var _hud_pending := [0, 0, 0.0, 0, 0, false]
+var _ch_hud_dirty := false
+var _ch_hud_last: Dictionary = {}
+
 func _process(delta: float) -> void:
 	_advance_simulation(minf(delta, 0.05))
+	# The fixed simulation can run twice per displayed frame; the HUD is text
+	# and styling, so it is rebuilt once per frame with the latest values.
+	_flush_hud()
 	_sx = 0.0
 	_sy = 0.0
 	if shake > 0.2:
@@ -1613,6 +1628,35 @@ func _finish_rewind() -> void:
 	rewind_finished.emit()
 
 
+# --- HUD scheduling ---------------------------------------------------------
+
+func _queue_hud(p_score: int, p_kmh: int, p_nitro: float, p_combo: int, p_coins: int, p_boosting: bool) -> void:
+	_hud_pending[0] = p_score
+	_hud_pending[1] = p_kmh
+	_hud_pending[2] = p_nitro
+	_hud_pending[3] = p_combo
+	_hud_pending[4] = p_coins
+	_hud_pending[5] = p_boosting
+	_hud_dirty = true
+
+
+func _queue_challenge_hud() -> void:
+	_ch_hud_dirty = true
+
+
+func _flush_hud() -> void:
+	if _hud_dirty:
+		_hud_dirty = false
+		hud_changed.emit(_hud_pending[0], _hud_pending[1], _hud_pending[2], _hud_pending[3], _hud_pending[4], _hud_pending[5])
+	if _ch_hud_dirty:
+		_ch_hud_dirty = false
+		var info := _challenge_hud_info()
+		# A free run keeps sending an empty panel; only the first one matters.
+		if info != _ch_hud_last:
+			_ch_hud_last = info
+			challenge_hud_changed.emit(info)
+
+
 func _update_weather(dt: float) -> void:
 	# One full day/night cycle lasts DAY_LENGTH seconds, independent of runs.
 	time_of_day = fposmod(time_of_day + dt / DAY_LENGTH, 1.0)
@@ -1943,9 +1987,9 @@ func _tick(dt: float) -> void:
 		bonus += dist_delta * float(mult - 1)
 	score = floor(distance) + float(bonus)
 	_update_ghost_duel()
-	hud_changed.emit(int(score), gauge_kmh(speed, base_speed, top_speed), nitro, combo, _coins_total(), boosting)
 	status_changed.emit(slip, brake_heat, overheated)
-	_emit_challenge_hud()
+	_queue_hud(int(score), gauge_kmh(speed, base_speed, top_speed), nitro, combo, _coins_total(), boosting)
+	_queue_challenge_hud()
 
 
 # A critically damped turn carries the current velocity into a new target.
@@ -3052,27 +3096,33 @@ func _update_ghost_duel() -> void:
 
 
 func _emit_challenge_hud() -> void:
+	var info := _challenge_hud_info()
+	_ch_hud_last = info
+	challenge_hud_changed.emit(info)
+
+
+func _challenge_hud_info() -> Dictionary:
 	if challenge_config.is_empty():
-		challenge_hud_changed.emit({})
-		return
+		return {}
 	var ctype := str(challenge_config.get("type", ""))
 	if ctype == "duel":
 		var g_scroll := float(_ghost_state.get("scroll", 0.0))
 		var gap_m := int(round((scroll - g_scroll) / 12.0))
-		challenge_hud_changed.emit({
+		return {
 			"type": "duel",
 			"name": str(challenge_config.get("name", "ДРУГ")),
 			"rival_score": int(challenge_config.get("score", 0)),
 			"gap_m": gap_m,
 			"ghost_finished": bool(_ghost_state.get("finished", false)),
-		})
+		}
 	elif ctype == "daily":
-		challenge_hud_changed.emit({
+		return {
 			"type": "daily",
 			"bronze": int(challenge_config.get("bronze", 6500)),
 			"silver": int(challenge_config.get("silver", 14500)),
 			"gold": int(challenge_config.get("gold", 26000)),
-		})
+		}
+	return {}
 
 
 func build_challenge_payload(player_name: String) -> Dictionary:

@@ -84,6 +84,7 @@ var _state := {"speed": 0.0, "top": 1100.0, "boost": false, "brake": false, "ove
 var _rng := RandomNumberGenerator.new()
 
 var _music_buf := PackedFloat32Array()
+var _music_stream: AudioStreamWAV
 var _music_task := -1
 var _music_busy := false
 # The loop was started before the menu to move its first mix off the menu.
@@ -255,7 +256,11 @@ func _start_music_build() -> void:
 
 
 func _music_worker() -> void:
-	_music_buf = _render_music_loop()
+	# Synthesis AND the Float32 -> PCM16 packing happen off the main thread:
+	# the conversion alone cost ~27 ms on the menu's first frames.
+	var buf := _render_music_loop()
+	_music_stream = _wav(buf, true)
+	_music_buf = PackedFloat32Array()
 
 
 func _exit_tree() -> void:
@@ -339,7 +344,8 @@ func _poll_music() -> void:
 	WorkerThreadPool.wait_for_task_completion(_music_task)
 	_music_task = -1
 	_music_busy = false
-	music_player.stream = _wav(_music_buf, true)
+	music_player.stream = _music_stream
+	_music_stream = null
 	_music_buf = PackedFloat32Array()
 	if not music_on or music_player.playing:
 		return
