@@ -45,6 +45,10 @@ var intensity := 1.0
 
 # painter draws in SCREEN coordinates; the layer is scaled into the buffer.
 func setup(screen: Vector2, post_scale: float, painter: Callable, overlay: CanvasLayer) -> void:
+	# Re-creating the viewports drops their render targets, and with them the
+	# compiled passes; a preset switch that lands on the same size keeps them.
+	if src_vp != null and screen == _screen and is_equal_approx(_scale, clampf(post_scale, 0.2, 1.0)):
+		return
 	_screen = screen
 	if src_vp == null:
 		src_vp = SubViewport.new()

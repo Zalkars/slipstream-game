@@ -5,6 +5,11 @@ extends Node
 # No model construction, GPU readback or texture uploads during a race.
 # The render helper remains available to the offline builder and visual QA.
 const SPRITES_PATH := "res://art/race/sprites.gd"
+# Colour pages follow the same pattern as the normal maps. Preloading only
+# needs the paths, so it does not wait for the entries script: compiling that
+# 48 KB of literals costs almost a second on its own.
+const COLOR_PAGE := "res://art/race/cars_%d.png"
+const PAGE_COUNT := 6
 # Normal-map atlases baked from the same 3D models (0.8.0). Same layout as the
 # colour pages: page i's normals live in NORMAL_PAGE % i.
 const NORMAL_PAGE := "res://art/race/cars_%d_n.png"
@@ -44,6 +49,44 @@ var _lit_pages: Array = []  # CanvasTexture(diffuse + normal) per page, or null
 var normal_maps := true
 var _env: Environment
 
+# Decodes the atlas pages on the loader threads. The splash calls this as soon
+# as it appears, so mounting the menu only creates the textures instead of
+# paying for 12 x 2048² PNG decodes inside one frame.
+static func preload_pages() -> void:
+	_request(SPRITES_PATH)
+	for i in range(PAGE_COUNT):
+		_request(COLOR_PAGE % i)
+		_request(NORMAL_PAGE % i)
+
+
+static func _request(path: String) -> void:
+	if ResourceLoader.has_cached(path) or not ResourceLoader.exists(path):
+		return
+	ResourceLoader.load_threaded_request(path)
+
+
+# Uses the request started by preload_pages() when there is one, so the entries
+# script is compiled on a loader thread instead of in the menu's mount frame.
+static func _script(path: String) -> Script:
+	var state := ResourceLoader.load_threaded_get_status(path)
+	if state == ResourceLoader.THREAD_LOAD_IN_PROGRESS or state == ResourceLoader.THREAD_LOAD_LOADED:
+		return ResourceLoader.load_threaded_get(path) as Script
+	return load(path) as Script
+
+
+# A page requested by preload_pages() is usually decoded by the time the menu
+# mounts; the plain load() keeps the offline baker and tests working.
+static func _page(path: String) -> Texture2D:
+	if ResourceLoader.has_cached(path):
+		return load(path)
+	var state := ResourceLoader.load_threaded_get_status(path)
+	if state == ResourceLoader.THREAD_LOAD_IN_PROGRESS or state == ResourceLoader.THREAD_LOAD_LOADED:
+		var loaded := ResourceLoader.load_threaded_get(path) as Texture2D
+		if loaded != null:
+			return loaded
+	return load(path)
+
+
 # Load only when 3D is selected; the caller enables this before the race.
 func set_enabled(enabled: bool) -> void:
 	if not enabled:
@@ -53,15 +96,17 @@ func set_enabled(enabled: bool) -> void:
 		return
 	if not _pages.is_empty():
 		return
-	var sprites = load(SPRITES_PATH)
+	var sprites = _script(SPRITES_PATH)
+	if sprites == null:
+		return
 	for path: String in sprites.PAGES:
-		var diffuse: Texture2D = load(path)
+		var diffuse: Texture2D = _page(path)
 		_pages.append(diffuse)
 		var npath := NORMAL_PAGE % (_pages.size() - 1)
 		if ResourceLoader.exists(npath):
 			var ct := CanvasTexture.new()
 			ct.diffuse_texture = diffuse
-			ct.normal_texture = load(npath)
+			ct.normal_texture = _page(npath)
 			ct.specular_color = Color(0.85, 0.85, 0.85)
 			ct.specular_shininess = 0.55
 			_lit_pages.append(ct)

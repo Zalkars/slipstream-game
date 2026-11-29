@@ -47,6 +47,14 @@ func _begin_load() -> void:
 	if ResourceLoader.load_threaded_request(MAIN_SCENE) != OK:
 		_show_error()
 		return
+	# Overlap the expensive one-off work with the scene load: the car atlases
+	# decode on the loader threads and the music loop renders on a worker, so
+	# neither lands as a stall on the menu's first frames.
+	var RaceArt = load("res://scripts/race_art.gd")
+	if RaceArt != null:
+		RaceArt.preload_pages()
+	if Sfx.has_method("prewarm_music"):
+		Sfx.prewarm_music()
 	set_process(true)
 
 
@@ -77,6 +85,9 @@ func _mount_game() -> void:
 		return
 	var main = scene.instantiate()
 	main.stagger_startup = true
+	if main.has_signal("startup_progress"):
+		main.startup_progress.connect(func(value: float) -> void:
+			_visual.target_progress = maxf(_visual.target_progress, value))
 	get_tree().root.add_child(main)
 	get_tree().current_scene = main
 	await main.startup_ready

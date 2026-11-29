@@ -86,6 +86,8 @@ var _rng := RandomNumberGenerator.new()
 var _music_buf := PackedFloat32Array()
 var _music_task := -1
 var _music_busy := false
+# The loop was started before the menu to move its first mix off the menu.
+var _music_prewarm := false
 
 
 func _ready() -> void:
@@ -206,9 +208,36 @@ func play_music() -> void:
 	if music_player.stream == null:
 		_start_music_build()
 		return
+	if _music_prewarm:
+		# Already running since the splash, just at an inaudible volume: the
+		# audio thread's first mix happened before the menu appeared.
+		_music_prewarm = false
+		music_player.volume_db = _music_db()
+		if not music_player.playing:
+			music_player.play()
+		return
 	if not music_player.playing:
 		music_player.volume_db = _music_db()
 		music_player.play()
+
+
+# Builds the loop and starts it silently while the splash still covers the
+# screen. The synthesis runs on a worker; the stream, the first mix and the
+# device setup are the parts that used to stall the menu's first frames.
+func prewarm_music() -> void:
+	if music_player == null or music_player.playing:
+		return
+	if music_player.stream == null:
+		# Build it even with music off, so switching it on in the settings
+		# does not have to wait for the synthesis.
+		_music_prewarm = music_on
+		_start_music_build()
+		return
+	if not music_on:
+		return
+	_music_prewarm = true
+	music_player.volume_db = -80.0
+	music_player.play()
 
 
 func _music_db() -> float:
@@ -312,9 +341,10 @@ func _poll_music() -> void:
 	_music_busy = false
 	music_player.stream = _wav(_music_buf, true)
 	_music_buf = PackedFloat32Array()
-	if music_on and not music_player.playing:
-		music_player.volume_db = _music_db()
-		music_player.play()
+	if not music_on or music_player.playing:
+		return
+	music_player.volume_db = -80.0 if _music_prewarm else _music_db()
+	music_player.play()
 
 
 func _read_world(g: Node, dt: float) -> void:

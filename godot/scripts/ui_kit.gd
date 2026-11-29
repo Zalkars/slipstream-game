@@ -173,6 +173,15 @@ class Shine extends Control:
 			Vector2(x + 46 - size.y * 0.55, size.y), Vector2(x - size.y * 0.55, size.y)])
 		var alpha := sin(travel * PI) * 0.22
 		for piece in Geometry2D.intersect_polygons(band, shape):
+			# Slivers where the band clips the rounded corners have no area and
+			# make the renderer log a triangulation error.
+			var area := 0.0
+			for i in range(piece.size()):
+				var a := piece[i]
+				var b := piece[(i + 1) % piece.size()]
+				area += a.x * b.y - b.x * a.y
+			if absf(area) < 1.0:
+				continue
 			draw_colored_polygon(piece, Color(1, 1, 1, alpha))
 
 

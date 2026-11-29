@@ -33,11 +33,20 @@ var _pending_min := INF  # strokes queued this frame
 
 
 func setup(p_x0: float, p_width: float, screen_h: float, p_scale: float) -> void:
+	var want_scale := clampf(p_scale, 0.25, 1.0)
+	var want_ring := ceilf((screen_h + AHEAD * 2.0 + 64.0) / 256.0) * 256.0
+	var want := Vector2i(maxi(8, int(ceil(p_width * want_scale))), maxi(8, int(ceil(want_ring * want_scale))))
+	# Same geometry: keep the buffer and the marks already baked into it. A
+	# graphics preset switch used to wipe every tyre mark off the road.
+	if vp != null and is_equal_approx(x0, p_x0) and is_equal_approx(width, p_width) \
+			and is_equal_approx(scale, want_scale) and is_equal_approx(ring_h, want_ring) \
+			and vp.size == want:
+		return
 	x0 = p_x0
 	width = p_width
-	scale = clampf(p_scale, 0.25, 1.0)
-	ring_h = ceilf((screen_h + AHEAD * 2.0 + 64.0) / 256.0) * 256.0
-	var size := Vector2i(maxi(8, int(ceil(width * scale))), maxi(8, int(ceil(ring_h * scale))))
+	scale = want_scale
+	ring_h = want_ring
+	var size := want
 	if vp == null:
 		vp = SubViewport.new()
 		vp.name = "RoadBufferView"

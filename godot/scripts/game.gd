@@ -192,6 +192,7 @@ var _thunder_delay := 0.0
 var lightning_bolt := PackedVector2Array()
 var lightning_branches: Array[PackedVector2Array] = []
 var lightning_scroll := 0.0
+var _wx_audio_t := 0.0
 var puddles: Array = []
 var rear_hazards: Array = []
 var tutorial_mode := false
@@ -1637,7 +1638,12 @@ func _update_weather(dt: float) -> void:
 
 	wind = clampf(0.12 + rain_amount * 0.42 + storm_amount * 0.72 + cloud_amount * 0.10, 0.0, 1.2)
 
-	if use_session_audio:
+	# The audio director smooths these itself, so it does not need the values
+	# every frame: ten updates a second keeps the rain bed in step without
+	# touching the mixer 60 times a second.
+	_wx_audio_t += dt
+	if use_session_audio and _wx_audio_t >= 0.1:
+		_wx_audio_t = 0.0
 		Sfx.set_rain_intensity((rain_amount * 0.85 + storm_amount * 0.35) * (1.0 if running else 0.35))
 		if Sfx.has_method("set_weather"):
 			Sfx.set_weather(wetness, wind, storm_amount)

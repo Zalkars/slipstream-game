@@ -240,6 +240,8 @@ const TUTORIAL_PANEL_Y := 216.0
 
 
 signal startup_ready
+# How far the splash's bar should be; the mount reports its heavy stages.
+signal startup_progress(value: float)
 var stagger_startup := false
 
 
@@ -303,6 +305,7 @@ func _ready() -> void:
 	AdsService.rewarded_finished.connect(_on_revive_ad_finished)
 	get_viewport().size_changed.connect(_apply_banner_layout)
 
+	_gfx_skip_boot_benchmark = stagger_startup
 	show_menu()
 	Sfx.set_sfx_volume(sfx_volume)
 	Sfx.set_music_volume(music_volume)
@@ -313,6 +316,14 @@ func _ready() -> void:
 	get_tree().set_auto_accept_quit(false)
 	get_window().go_back_requested.connect(_on_back)
 	get_window().close_requested.connect(_on_back)
+	if stagger_startup:
+		# Both stages below compile shaders and allocate render targets. Doing
+		# them behind the splash keeps the stutter out of the menu.
+		startup_progress.emit(0.92)
+		await _warmup_render()
+		startup_progress.emit(0.95)
+		await _gfx_startup_benchmark()
+		startup_progress.emit(0.99)
 	if "--shots" in OS.get_cmdline_user_args():
 		_shots = true
 		_capture_seq()
@@ -3025,9 +3036,91 @@ func _gfx_effective_level() -> int:
 var gfx_benchmarking := false
 var _gfx_benchmark_pending := false
 var _gfx_benchmark_generation := 0
+# The boot path runs its own benchmark under the splash (see _ready).
+var _gfx_skip_boot_benchmark := false
+
+
+# Draws every weather effect once while the splash still covers the screen.
+# The first frame of rain, fog and a lightning bolt is where the driver compiles
+# their shaders and allocates their render targets; on a phone that used to be
+# a freeze the first time the menu weather changed.
+func _warmup_render() -> void:
+	if game == null or not is_instance_valid(game):
+		return
+	var saved := {
+		"tod": game.time_of_day, "weather": game.weather_state, "timer": game.weather_timer,
+		"next": game.weather_next, "rain": game.rain_amount, "fog": game.fog_amount,
+		"cloud": game.cloud_amount, "storm": game.storm_amount, "wet": game.wetness,
+		"wind": game.wind, "lightning": game.lightning, "age": game._lightning_age,
+		"lnext": game.lightning_next, "wait": game._thunder_wait,
+	}
+	var audio := game.use_session_audio
+	game.use_session_audio = false
+	# Detach the audio director: otherwise the forced weather would ramp the
+	# rain beds up and down (and the thunder off a bolt) during the warm-up.
+	if audio:
+		Sfx.bind_game(null)
+	for hour: float in [0.15, 0.72]:
+		for w: int in [Game.WEATHER_RAIN, Game.WEATHER_STORM, Game.WEATHER_FOG]:
+			game._snap_challenge_weather(hour, w)
+			game.weather_timer = 100000.0
+			if w == Game.WEATHER_STORM:
+				# Bloom only has a source while a bolt is in the air.
+				game._strike_lightning()
+				game._thunder_wait = 0.0
+			for i in range(2):
+				await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+	game.time_of_day = float(saved.tod)
+	game.weather_state = int(saved.weather)
+	game.weather_timer = float(saved.timer)
+	game.weather_next = int(saved.next)
+	game.rain_amount = float(saved.rain)
+	game.fog_amount = float(saved.fog)
+	game.cloud_amount = float(saved.cloud)
+	game.storm_amount = float(saved.storm)
+	game.wetness = float(saved.wet)
+	game.wind = float(saved.wind)
+	game.lightning = float(saved.lightning)
+	game._lightning_age = float(saved.age)
+	game.lightning_next = float(saved.lnext)
+	game._thunder_wait = float(saved.wait)
+	game.lightning_bolt = PackedVector2Array()
+	game.lightning_branches.clear()
+	game.use_session_audio = audio
+	if audio:
+		Sfx.bind_game(game)
+	await RenderingServer.frame_post_draw
+
+
+# Auto graphics test, run once under the splash. The first launch used to run
+# it on the live menu: the switch to night rain on HIGH compiled new variants
+# and lifted the frame cap while the player was already looking at the menu.
+func _gfx_startup_benchmark() -> void:
+	if gfx_choice != GfxPresets.AUTO or gfx_auto_level >= 0:
+		return
+	if DisplayServer.get_name() == "headless" or game == null:
+		return
+	gfx_benchmarking = true
+	_update_gfx_settings_ui()
+	var bench := GfxBenchmark.new()
+	bench.name = "GfxBenchmark"
+	add_child(bench)
+	bench.finished.connect(func(level: int, _ms: float) -> void:
+		gfx_benchmarking = false
+		gfx_auto_level = level
+		if gfx_choice == GfxPresets.AUTO and game != null:
+			game.set_graphics(level, fps_limit)
+		_save()
+		_update_gfx_settings_ui())
+	bench.start(game)
+	await bench.finished
 
 
 func _gfx_maybe_benchmark() -> void:
+	if _gfx_skip_boot_benchmark:
+		_gfx_skip_boot_benchmark = false
+		return
 	if gfx_choice == GfxPresets.AUTO and (_gfx_benchmark_pending or gfx_auto_level < 0):
 		_gfx_run_benchmark(1.5)
 
