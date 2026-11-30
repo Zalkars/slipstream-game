@@ -3520,38 +3520,43 @@ func _draw_cars() -> void:
 	var list := cars.duplicate()
 	list.sort_custom(func(a, b): return float(a.y) < float(b.y))
 	var player_drawn := false
-	var light := get_light_factor()
 	for c in list:
 		if running and not demo and not player_drawn and float(c.y) > player_y:
 			_draw_player()
 			player_drawn = true
 		var center := Vector2(float(c.x), float(c.y))
 		var ram_rot := float(c.get("ram_rot", 0.0)) + float(c.get("yaw", 0.0))
-		if ram_rot != 0.0:
-			draw_set_transform(center + Vector2(_sx, _sy), ram_rot)
-			center = Vector2.ZERO
+		var w := float(c.w)
+		var h := float(c.h)
 		var sprite := _race_sprite(c)
 		if sprite.is_empty():
-			Art.traffic(self, center, float(c.w), float(c.h), int(c.get("kind", 0)), c.color, {
-				"ground_shadow": false,
-				"stripe": bool(c.get("stripe", false)),
-				"wing": bool(c.get("wing", false)),
-				"rails": bool(c.get("rails", false)),
-				"roof_sign": bool(c.get("roof_sign", false)),
-				"cargo": bool(c.get("cargo", false)),
-				"brake": bool(c.get("braking", false)),
-				"light": light,
-				"silhouette": str(c.get("silhouette", "sedan")),
-				"exact": true,
-				"stripe_color": c.get("stripe_color", Color(0.94, 0.93, 0.90)),
-				"trailer": c.get("trailer", Color(0.78, 0.79, 0.79)),
-				"accent": c.get("accent", Color(0.86, 0.27, 0.22)),
-			})
+			# Drawn art: the car's shapes are cached per appearance and submitted
+			# as one triangle array instead of ~50 canvas commands (O04).
+			var build := func(g: CarGeo) -> void:
+				Art.traffic(g, Vector2.ZERO, w, h, int(c.get("kind", 0)), c.color, {
+					"ground_shadow": false,
+					"stripe": bool(c.get("stripe", false)),
+					"wing": bool(c.get("wing", false)),
+					"rails": bool(c.get("rails", false)),
+					"roof_sign": bool(c.get("roof_sign", false)),
+					"cargo": bool(c.get("cargo", false)),
+					"brake": bool(c.get("braking", false)),
+					"silhouette": str(c.get("silhouette", "sedan")),
+					"exact": true,
+					"stripe_color": c.get("stripe_color", Color(0.94, 0.93, 0.90)),
+					"trailer": c.get("trailer", Color(0.78, 0.79, 0.79)),
+					"accent": c.get("accent", Color(0.86, 0.27, 0.22)),
+				})
+			var geo := CarGeo.get_geo(_car_geo_key(c, w, h), build)
+			draw_set_transform(center + Vector2(_sx, _sy), ram_rot)
+			geo.submit(self)
 		else:
-			race_art.draw(self, center, float(c.w), float(c.h), sprite)
+			if ram_rot != 0.0:
+				draw_set_transform(center + Vector2(_sx, _sy), ram_rot)
+				center = Vector2.ZERO
+			race_art.draw(self, center, w, h, sprite)
 		# Stop lights and indicators are light sources: see render/lighting.gd.
-		if ram_rot != 0.0:
-			draw_set_transform(Vector2(_sx, _sy))
+		draw_set_transform(Vector2(_sx, _sy))
 	if running and not demo and not player_drawn:
 		_draw_player()
 
@@ -3593,17 +3598,23 @@ func _draw_player() -> void:
 			draw_circle(Vector2(fx, car_h * 0.54), car_w * 0.07, Color(inner_flame, 0.52))
 	var sprite := _race_sprite(_player_art)
 	if sprite.is_empty():
-		Art.car(self, Vector2.ZERO, car_w, car_h, player_color, {
-			"ground_shadow": false,
-			"player": true,
-			"stripe": player_stripe,
-			"wing": player_wing,
-			"stripe_color": player_stripe_col,
-			"silhouette": player_silhouette,
-			"brake": braking and running,
-			"heat": brake_heat,
-			"light": get_light_factor(),
-		})
+		# Same cached-geometry path as the traffic (O04): the body is submitted
+		# once, the glowing brake discs are drawn over it while they are hot.
+		var build := func(g: CarGeo) -> void:
+			Art.car(g, Vector2.ZERO, car_w, car_h, player_color, {
+				"ground_shadow": false,
+				"player": true,
+				"stripe": player_stripe,
+				"wing": player_wing,
+				"stripe_color": player_stripe_col,
+				"silhouette": player_silhouette,
+				"brake": braking and running,
+			})
+		var geo := CarGeo.get_geo(_player_geo_key(), build)
+		geo.submit(self)
+		if brake_heat > 0.35:
+			Art.wheel_heat(self, Vector2.ZERO, car_w, car_h, brake_heat,
+				{"silhouette": player_silhouette})
 	else:
 		race_art.draw(self, Vector2.ZERO, car_w, car_h, sprite)
 		# Stop lights come from render/lighting.gd; brake-disc heat stays here.
@@ -3614,6 +3625,43 @@ func _draw_player() -> void:
 				_glow(wp, car_w * 0.16, Color(1.0, 0.35, 0.05, 0.20 * ht))
 				_glow(wp, car_w * 0.07, Color(1.0, 0.30 + ht * 0.40, 0.06, 0.55 + ht * 0.35))
 	draw_set_transform(Vector2(_sx, _sy))
+
+
+# --- drawn car geometry (2D art mode) ---------------------------------------
+# A drawn car is fixed for a given appearance: same class, colours, flags and
+# brake state paint the same shapes every frame. render/car_geo.gd tessellates
+# them once and the frame submits a single triangle array per car. The key
+# holds everything Art.car reads, plus the exact size, because a few widths
+# inside it are clamped in pixels and would not survive a scale transform.
+
+static func _geo_color(col: Color) -> String:
+	return col.to_html(true)
+
+
+func _car_geo_key(c: Dictionary, w: float, h: float) -> String:
+	return "%d|%dx%d|%s|%s|%d%d%d%d%d|%s|%s|%s|%d" % [
+		int(c.get("kind", 0)), roundi(w * 4.0), roundi(h * 4.0),
+		str(c.get("silhouette", "sedan")), _geo_color(c.color),
+		int(bool(c.get("stripe", false))), int(bool(c.get("wing", false))),
+		int(bool(c.get("rails", false))), int(bool(c.get("roof_sign", false))),
+		int(bool(c.get("cargo", false))),
+		_geo_color(c.get("stripe_color", Color(0.94, 0.93, 0.90))),
+		_geo_color(c.get("trailer", Color(0.78, 0.79, 0.79))),
+		_geo_color(c.get("accent", Color(0.86, 0.27, 0.22))),
+		int(bool(c.get("braking", false)))]
+
+
+func _player_geo_key() -> String:
+	return "player|%s|%s|%dx%d|%d%d|%s|%d" % [
+		player_silhouette, _geo_color(player_color),
+		roundi(car_w * 4.0), roundi(car_h * 4.0),
+		int(player_stripe), int(player_wing), _geo_color(player_stripe_col),
+		int(braking and running)]
+
+
+# QA/perf hook: what the 2D car geometry cache holds right now.
+func car_geo_stats() -> Dictionary:
+	return CarGeo.stats()
 
 
 func _race_sprite(car: Dictionary) -> Dictionary:

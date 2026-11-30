@@ -106,13 +106,13 @@ static func _sb(color: Color, radius: int, border_color: Color, border_w: int) -
 	return s
 
 
-static func rr(ci: CanvasItem, rect: Rect2, color: Color, radius := 0.0, border_color := Color(0, 0, 0, 0), border_w := 0) -> void:
+static func rr(ci, rect: Rect2, color: Color, radius := 0.0, border_color := Color(0, 0, 0, 0), border_w := 0) -> void:
 	if rect.size.x <= 0.5 or rect.size.y <= 0.5:
 		return
 	ci.draw_style_box(_sb(color, int(max(0.0, radius)), border_color, border_w), rect)
 
 
-static func soft_shadow(ci: CanvasItem, rect: Rect2, radius: float, strength := 0.22) -> void:
+static func soft_shadow(ci, rect: Rect2, radius: float, strength := 0.22) -> void:
 	var o := Vector2(rect.size.x * 0.05, rect.size.y * 0.035)
 	rr(ci, Rect2(rect.position + o, rect.size), Color(0, 0, 0, strength * 0.45), radius)
 	rr(ci, Rect2(rect.position + o * 0.6, rect.size * Vector2(0.98, 0.985)), Color(0, 0, 0, strength * 0.55), radius)
@@ -121,7 +121,7 @@ static func soft_shadow(ci: CanvasItem, rect: Rect2, radius: float, strength := 
 # Per-class wheel face. A top-down tyre only shows a narrow outer strip, so the
 # classes differ in dish colour, spoke count, hub and brake caliper instead of
 # pretending to show a full wheel.
-static func _rim(ci: CanvasItem, rim_x: float, wy: float, ww: float, wh: float,
+static func _rim(ci, rim_x: float, wy: float, ww: float, wh: float,
 		left: bool, kind: String, caliper: Color) -> void:
 	var rw := ww * 0.30
 	var rh := wh * 0.46
@@ -189,7 +189,7 @@ static func _rim(ci: CanvasItem, rim_x: float, wy: float, ww: float, wh: float,
 
 # --- cars -------------------------------------------------------------------
 
-static func traffic(ci: CanvasItem, center: Vector2, w: float, h: float, kind: int, body: Color, opts := {}) -> void:
+static func traffic(ci, center: Vector2, w: float, h: float, kind: int, body: Color, opts := {}) -> void:
 	match kind:
 		2:
 			truck(ci, center, w, h, body, opts.get("trailer", Color(0.78, 0.79, 0.79)), opts)
@@ -283,7 +283,7 @@ static func car_style(name: String) -> Dictionary:
 	return _styles.get(name, _styles["sedan"])
 
 
-static func car(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color, opts := {}) -> void:
+static func car(ci, center: Vector2, w: float, h: float, body: Color, opts := {}) -> void:
 	var is_player: bool = opts.get("player", false)
 	var stripes: bool = opts.get("stripe", is_player)
 	var wing: bool = opts.get("wing", is_player)
@@ -295,6 +295,8 @@ static func car(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 	var rails: bool = bool(st.get("rails", opts.get("rails", false)))
 	# Traffic passes exact=true: its box is the collision box, so the class
 	# styling must not resize the car away from what the player can hit.
+	var w_in := w
+	var h_in := h
 	if not bool(opts.get("exact", false)):
 		w *= float(st.wid)
 		h *= float(st.len)
@@ -348,16 +350,13 @@ static func car(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 				# per-class wheel face: dish, spokes, hub and optional caliper
 				var rim_x: float = (wx + ww * 0.06) if left else (wx + ww * 0.66)
 				_rim(ci, rim_x, wy, ww, wh, left, rim_kind, caliper)
-			if heat > 0.35:
-				# Glowing heated brake disc (cherry red to fiery incandescent orange)
-				var ht := clampf((heat - 0.35) / 0.65, 0.0, 1.0)
-				var glow_col := Color(1.0, 0.22 + ht * 0.45, 0.06, 0.55 + ht * 0.35)
-				ci.draw_circle(wc, ww * 0.42, Color(1.0, 0.35, 0.05, 0.20 * ht))
-				ci.draw_circle(wc, ww * 0.22, glow_col)
-				if ht > 0.65:
-					ci.draw_circle(wc, ww * 0.11, Color(1.0, 0.95, 0.75, 0.65 * (ht - 0.65) / 0.35))
-			elif details:
+			if heat <= 0.35 and details:
 				ci.draw_circle(wc, ww * 0.18, Color(0.42, 0.44, 0.47, 0.5))
+
+	# Glowing brake discs are drawn on top instead of inside the wheels, so a
+	# cached car geometry never has to be rebuilt as the brakes heat up (O04).
+	if heat > 0.35:
+		wheel_heat(ci, center, w_in, h_in, heat, opts)
 
 	# body
 	rr(ci, r, body, w * 0.21, edge, max(2, int(w * 0.018)))
@@ -766,7 +765,34 @@ static func car(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 			Color(1, 1, 1, 0.30), maxf(1.0, h * 0.002))
 
 
-static func truck(ci: CanvasItem, center: Vector2, w: float, h: float, cab: Color, trailer: Color, opts := {}) -> void:
+# Glowing brake discs of the four wheels, drawn over the finished car. Kept out
+# of Art.car's wheel loop so the cached car geometry (render/car_geo.gd) does
+# not have to be rebuilt while the brakes heat up; the shapes are unchanged.
+static func wheel_heat(ci, center: Vector2, w: float, h: float, heat: float, opts := {}) -> void:
+	if heat <= 0.35:
+		return
+	var st: Dictionary = car_style(str(opts.get("silhouette", "sedan")))
+	if not bool(opts.get("exact", false)):
+		w *= float(st.wid)
+		h *= float(st.len)
+	var r := Rect2(center.x - w * 0.5, center.y - h * 0.5, w, h)
+	var tire := float(st.get("tire", 1.0))
+	var ww := w * 0.158 * tire
+	var wh := h * 0.148
+	var ht := clampf((heat - 0.35) / 0.65, 0.0, 1.0)
+	var glow_col := Color(1.0, 0.22 + ht * 0.45, 0.06, 0.55 + ht * 0.35)
+	for wy in [r.position.y + h * 0.145, r.position.y + h * 0.665]:
+		for side in [-1.0, 1.0]:
+			var left: bool = side < 0.0
+			var wx: float = (r.position.x - ww * 0.34) if left else (r.end.x - ww * 0.66)
+			var wc := Vector2(wx + ww * 0.5, wy + wh * 0.5)
+			ci.draw_circle(wc, ww * 0.42, Color(1.0, 0.35, 0.05, 0.20 * ht))
+			ci.draw_circle(wc, ww * 0.22, glow_col)
+			if ht > 0.65:
+				ci.draw_circle(wc, ww * 0.11, Color(1.0, 0.95, 0.75, 0.65 * (ht - 0.65) / 0.35))
+
+
+static func truck(ci, center: Vector2, w: float, h: float, cab: Color, trailer: Color, opts := {}) -> void:
 	var r := Rect2(center.x - w * 0.5, center.y - h * 0.5, w, h)
 	var dark := Color(0.075, 0.082, 0.09)
 	if bool(opts.get("ground_shadow", true)):
@@ -807,7 +833,7 @@ static func truck(ci: CanvasItem, center: Vector2, w: float, h: float, cab: Colo
 	rr(ci, Rect2(tr.end.x - w * 0.23, tr.end.y - h * 0.035, w * 0.18, h * 0.016), tail, 2)
 
 
-static func van(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color, _opts := {}) -> void:
+static func van(ci, center: Vector2, w: float, h: float, body: Color, _opts := {}) -> void:
 	var r := Rect2(center.x - w * 0.5, center.y - h * 0.5, w, h)
 	var dark := Color(0.075, 0.082, 0.09)
 	var glass := Color(0.105, 0.145, 0.185)
@@ -865,7 +891,7 @@ static func van(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 	rr(ci, Rect2(r.end.x - w * 0.21, r.position.y + h * 0.962, w * 0.155, h * 0.018), tail, w * 0.015)
 
 
-static func bus(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color, opts := {}) -> void:
+static func bus(ci, center: Vector2, w: float, h: float, body: Color, opts := {}) -> void:
 	var r := Rect2(center.x - w * 0.5, center.y - h * 0.5, w, h)
 	var accent: Color = opts.get("accent", Color(0.86, 0.27, 0.22))
 	var dark := Color(0.075, 0.082, 0.09)
@@ -916,7 +942,7 @@ static func bus(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color
 	rr(ci, Rect2(r.end.x - w * 0.20, r.position.y + h * 0.958, w * 0.145, h * 0.020), b_tail, w * 0.015)
 
 
-static func pickup(ci: CanvasItem, center: Vector2, w: float, h: float, body: Color, opts := {}) -> void:
+static func pickup(ci, center: Vector2, w: float, h: float, body: Color, opts := {}) -> void:
 	var r := Rect2(center.x - w * 0.5, center.y - h * 0.5, w, h)
 	var dark := Color(0.075, 0.082, 0.09)
 	var glass := Color(0.105, 0.145, 0.185)

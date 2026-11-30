@@ -17,11 +17,12 @@ func run() -> void:
 	check_preset_table()
 	check_benchmark_mapping()
 	check_auto_budget()
+	check_car_geometry()
 	check_dynamic_resolution()
 	check_preset_application()
 	check_lamp_table()
 	await check_followup_render()
-	print("[gfx] presets, auto benchmark, dynamic resolution, preset application, lamp anchors, drops, beams, surfaces: ", "PASS" if failures == 0 else "FAIL (%d)" % failures)
+	print("[gfx] presets, auto benchmark, dynamic resolution, preset application, lamp anchors, drops, beams, surfaces, drawn car geometry: ", "PASS" if failures == 0 else "FAIL (%d)" % failures)
 	get_tree().quit(1 if failures else 0)
 
 
@@ -275,3 +276,50 @@ func check_followup_render() -> void:
 	check(lighting._road_shadow_lights.is_empty(), "Low preset does not allocate shadow lights")
 	game.queue_free()
 	await get_tree().process_frame
+
+
+# O04: a drawn 2D car is one cached triangle array per appearance instead of
+# ~50 canvas commands per car per frame. The soup must cover every class, stay
+# finite, be reused for the same appearance and never be shared between two
+# different ones.
+func check_car_geometry() -> void:
+	CarGeo.clear_cache()
+	var silhouettes := ["hatch", "van", "sedan", "offroad", "muscle", "pickup", "sport", "ev", "hyper"]
+	var median_tris := 0
+	for sil in silhouettes:
+		var build := func(g: CarGeo) -> void:
+			Art.car(g, Vector2.ZERO, 64.0, 128.0, Color(0.8, 0.2, 0.2),
+				{"silhouette": sil, "stripe": true, "exact": true})
+		var geo := CarGeo.get_geo("test|" + sil, build)
+		var tris := geo.triangle_count()
+		median_tris = maxi(median_tris, tris)
+		check(tris > 100, "Cached geometry covers the %s body (%d triangles)" % [sil, tris])
+		check(geo.indices.size() % 3 == 0, "Whole triangles only (%s)" % sil)
+		check(geo.points.size() == geo.colors.size(), "One colour per vertex (%s)" % sil)
+		var finite := true
+		for p in geo.points:
+			if not (is_finite(p.x) and is_finite(p.y)):
+				finite = false
+		check(finite, "No NaN or infinite vertices (%s)" % sil)
+	var repeat := CarGeo.get_geo("test|sedan", func(g: CarGeo) -> void:
+		Art.car(g, Vector2.ZERO, 64.0, 128.0, Color(0.8, 0.2, 0.2),
+			{"silhouette": "sedan", "stripe": true, "exact": true}))
+	check(repeat.triangle_count() > 100, "A repeated appearance returns geometry")
+	var stats := CarGeo.stats()
+	check(int(stats.entries) == 9, "Nine silhouettes cached, got %d" % int(stats.entries))
+	check(int(stats.built) == 9, "Each silhouette tessellated once, built %d" % int(stats.built))
+	check(int(stats.hits) == 1, "The repeat was a cache hit")
+	var other := CarGeo.get_geo("test|sedan|blue", func(g: CarGeo) -> void:
+		Art.car(g, Vector2.ZERO, 64.0, 128.0, Color(0.2, 0.3, 0.9),
+			{"silhouette": "sedan", "stripe": true, "exact": true}))
+	check(not other.is_empty(), "Another paint builds its own geometry")
+	check(int(CarGeo.stats().entries) == 10, "Another paint is a separate entry")
+	# Hot brake discs are an overlay, so the body soup never carries them.
+	var hot := CarGeo.new()
+	Art.wheel_heat(hot, Vector2.ZERO, 64.0, 128.0, 0.9, {"silhouette": "sedan", "exact": true})
+	check(hot.triangle_count() > 0, "Hot brakes draw their glow")
+	var cold := CarGeo.new()
+	Art.wheel_heat(cold, Vector2.ZERO, 64.0, 128.0, 0.2, {"silhouette": "sedan", "exact": true})
+	check(cold.is_empty(), "Cold brakes add nothing")
+	CarGeo.clear_cache()
+	check(int(CarGeo.stats().entries) == 0, "The cache clears")
