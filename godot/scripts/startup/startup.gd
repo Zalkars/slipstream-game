@@ -57,6 +57,10 @@ func _begin_load() -> void:
 	if _retry != null:
 		_retry.hide()
 	_visual.failed = false
+	# Lamp textures are pure CPU maths: build their pixels on a worker while the
+	# logo animates, so the first Game only uploads them.
+	Lighting.prewarm_textures_async()
+	Asphalt.prewarm_textures_async()
 	if ResourceLoader.load_threaded_request(MAIN_SCENE) != OK:
 		_show_error()
 		return

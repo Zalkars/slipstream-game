@@ -66,12 +66,32 @@ var system_ms: Dictionary = {}  # per-system CPU time of the last frame
 
 
 func setup(p_game) -> void:
+	setup_core(p_game)
+	setup_layers()
+	setup_layers_fx()
+	setup_buffers()
+	setup_bloom()
+	setup_overlay_layer()
+
+
+# Painters, the asphalt material and the canvas layer that carries the effects
+# overlay. The splash builds a Game one step per frame: every new CanvasItem
+# compiles its shader the first time it draws, so the steps are what keeps the
+# splash animating instead of freezing for most of a second.
+func setup_core(p_game) -> void:
 	game = p_game
 	name = "RenderStack"
 	ground_painter = GroundPainter.new(game)
 	ground_painter.grass_tex = game.grass_tex
 	asphalt = Asphalt.new(game)
+	overlay = CanvasLayer.new()
+	overlay.name = "FxOverlay"
+	overlay.layer = 1
+	add_child(overlay)
 
+
+# The lit road surfaces: grass, asphalt and the horizontal road strips.
+func setup_layers() -> void:
 	ground_layer = _layer("Ground", -30, ground_painter.paint, MASK_ROAD)
 	road_layer = _layer("Road", -20, _paint_road, MASK_ROAD)
 	road_layer.material = asphalt.material
@@ -86,6 +106,10 @@ func setup(p_game) -> void:
 		strip.material = asphalt.material
 		road_layer.add_child(strip)
 		road_strips.append(strip)
+
+
+# Marks, puddles, road glow, shadows, props and air effects.
+func setup_layers_fx() -> void:
 	decal_layer = _layer("Decals", -15, _paint_decals, MASK_ROAD)
 	# The buffer holds premultiplied colour (marks drawn over transparent black).
 	var premul := CanvasItemMaterial.new()
@@ -106,22 +130,26 @@ func setup(p_game) -> void:
 	emissive_layer.material = DrawLayer.unshaded_material(CanvasItemMaterial.BLEND_MODE_ADD)
 	air_layer = _layer("Air", 9, _paint_list.bind(air_painters), MASK_AIR)
 
-	overlay = CanvasLayer.new()
-	overlay.name = "FxOverlay"
-	overlay.layer = 1
-	add_child(overlay)
 
+# The tyre-mark buffer allocates a viewport texture of its own.
+func setup_buffers() -> void:
 	road_buffer = RoadBuffer.new()
 	road_buffer.name = "RoadBuffer"
 	add_child(road_buffer)
+	_relayout(true)
 
+
+# The bloom chain allocates two more viewports and compiles its blur pass.
+func setup_bloom() -> void:
 	bloom = Bloom.new()
 	bloom.name = "Bloom"
 	add_child(bloom)
-
-	# Overlay painter (haze, flash, rewind tint) sits above fog and bloom.
-	overlay_layer = DrawLayer.new("Overlay", 0, _paint_list.bind(overlay_painters))
 	_relayout(true)
+
+
+# Overlay painter (haze, flash, rewind tint) sits above fog and bloom.
+func setup_overlay_layer() -> void:
+	overlay_layer = DrawLayer.new("Overlay", 0, _paint_list.bind(overlay_painters))
 
 
 func _layer(p_name: String, z: int, painter: Callable, mask: int) -> DrawLayer:
@@ -172,9 +200,11 @@ func _relayout(force := false) -> void:
 		return
 	_last_size = size
 	var sh := 27.0
-	road_buffer.setup(game.road_x - sh - 4.0, game.road_w + (sh + 4.0) * 2.0, game.H, float(params.road_buffer_scale))
-	bloom.setup(size, post_scale, _paint_bloom, overlay)
-	bloom.set_enabled(bool(params.bloom))
+	if road_buffer != null:
+		road_buffer.setup(game.road_x - sh - 4.0, game.road_w + (sh + 4.0) * 2.0, game.H, float(params.road_buffer_scale))
+	if bloom != null:
+		bloom.setup(size, post_scale, _paint_bloom, overlay)
+		bloom.set_enabled(bool(params.bloom))
 	for s in systems:
 		if s.has_method("relayout"):
 			s.relayout(size)
@@ -204,11 +234,13 @@ func frame(delta: float) -> void:
 	var lit = game.lighting_fx
 	var cfx = game.contact_fx
 	var bloom_on: bool = (lit != null and lit.count > 0) or (cfx != null and not cfx.sparks.is_empty()) or float(game.lightning) > 0.02
-	bloom.frame(Vector2(game.W, game.H), bloom_on)
-	bloom.composite.position = position
+	if bloom != null:
+		bloom.frame(Vector2(game.W, game.H), bloom_on)
+		bloom.composite.position = position
 	for l in [ground_layer, road_layer, decal_layer, puddle_layer, road_glow_layer,
 			duel_ghost_layer, fixture_layer, particle_layer, emissive_layer, air_layer, overlay_layer]:
-		l.queue_redraw()
+		if l != null:
+			l.queue_redraw()
 	for st in road_strips:
 		st.queue_redraw()
 	last_cpu_ms = float(Time.get_ticks_usec() - t0) / 1000.0
@@ -230,6 +262,8 @@ func _paint_road(ci: CanvasItem) -> void:
 
 
 func _paint_decals(ci: CanvasItem) -> void:
+	if road_buffer == null:
+		return  # the splash builds the buffers in a later frame
 	road_buffer.draw_to(ci, game.scroll, game.H)
 
 

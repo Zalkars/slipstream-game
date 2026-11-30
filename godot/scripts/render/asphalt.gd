@@ -255,6 +255,8 @@ static var _detail: ImageTexture
 static var _detail_n: ImageTexture
 static var _grain: ImageTexture
 static var _shaders: Dictionary = {}
+static var _tex_task := -1  # WorkerThreadPool task for prewarm_textures_async
+static var _tex_images: Array = []  # built off-thread, uploaded by _make_textures
 
 
 func _init(p_game) -> void:
@@ -301,6 +303,31 @@ func apply_params(p: Dictionary) -> void:
 static func _make_textures() -> void:
 	if _detail != null:
 		return
+	# The splash may have started building the same pixels on a worker; waiting
+	# for it beats generating them twice.
+	if _tex_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_tex_task)
+		_tex_task = -1
+	if _tex_images.is_empty():
+		_build_texture_images()
+
+
+	_detail = ImageTexture.create_from_image(_tex_images[0])
+	_grain = ImageTexture.create_from_image(_tex_images[1])
+	_detail_n = ImageTexture.create_from_image(_tex_images[2])
+	_tex_images.clear()
+
+
+# The road textures are identical in every session and their generation is pure
+# CPU work, so the splash builds them on a worker while the logo animates and
+# only the upload runs on the main thread.
+static func prewarm_textures_async() -> void:
+	if _detail != null or _tex_task >= 0:
+		return
+	_tex_task = WorkerThreadPool.add_task(_build_texture_images, false, "asphalt textures")
+
+
+static func _build_texture_images() -> void:
 	var grain := _noise(FastNoiseLite.TYPE_SIMPLEX_SMOOTH, 0.09, 3, 11, FastNoiseLite.FRACTAL_FBM)
 	var wear := _noise(FastNoiseLite.TYPE_SIMPLEX_SMOOTH, 0.022, 2, 23, FastNoiseLite.FRACTAL_FBM)
 	var cell := FastNoiseLite.new()
@@ -329,7 +356,6 @@ static func _make_textures() -> void:
 		rgba[i * 4 + 3] = s[i]
 	var detail := Image.create_from_data(TILE, TILE, false, Image.FORMAT_RGBA8, rgba)
 	detail.generate_mipmaps()
-	_detail = ImageTexture.create_from_image(detail)
 	# Sharp aggregate at 512: five octaves, the finest about one texel, plus
 	# its normal map - both generated natively (no per-pixel GDScript).
 	var gfn := FastNoiseLite.new()
@@ -343,11 +369,10 @@ static func _make_textures() -> void:
 	gimg.convert(Image.FORMAT_L8)
 	var gtex := gimg.duplicate()
 	gtex.generate_mipmaps()
-	_grain = ImageTexture.create_from_image(gtex)
 	gimg.convert(Image.FORMAT_RGBA8)
 	gimg.bump_map_to_normal_map(3.0)
 	gimg.generate_mipmaps()
-	_detail_n = ImageTexture.create_from_image(gimg)
+	_tex_images = [detail, gtex, gimg]
 
 
 static func _noise(kind: int, freq: float, octaves: int, seed_val: int, fractal: int) -> Image:

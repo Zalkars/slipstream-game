@@ -334,8 +334,18 @@ static func gauge_kmh(px_speed: float, base_px: float, top_px: float) -> int:
 	return int(round(lerpf(top_kmh_val, top_kmh_val * BOOST_KMH_SCALE, over)))
 
 
+# Set by Main while the splash is on screen: the render stack is built over
+# several frames instead of one long frame.
+var staged_startup := false
+# Emitted when that staged build is finished and the game may simulate.
+signal startup_render_ready
+
+
 func _ready() -> void:
 	texture_filter = TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	# The splash drives the render stack; nothing may simulate before it is done.
+	if staged_startup:
+		set_process(false)
 	var rf := load("res://fonts/Rajdhani-Bold.ttf") as Font
 	_hud_font = rf if rf != null else ThemeDB.fallback_font
 	run_rng.seed = 1729
@@ -359,7 +369,8 @@ func _ready() -> void:
 	_layout()
 	_gen_decor()
 	_gen_puddles()
-	_setup_render()
+	if not staged_startup:
+		_setup_render()
 	get_viewport().size_changed.connect(_layout)
 	# Audio reads speed, traffic, weather and road state from here (0.8.0).
 	if use_session_audio and Sfx.has_method("bind_game"):
@@ -368,21 +379,42 @@ func _ready() -> void:
 	# only moves forward, through the menu and every run.
 	_snap_challenge_weather(randf(), WEATHER.pick(randi_range(0, 99)))
 	weather_next = -1
-	start_demo()
+	if staged_startup:
+		_start_render_steps()
+	else:
+		start_demo()
+
 
 func _setup_render() -> void:
-	# Cars, scenery and items in this node's own _draw are lit objects.
+	_setup_render_layers()
+	render_stack.setup_layers()
+	render_stack.setup_layers_fx()
+	render_stack.setup_buffers()
+	render_stack.setup_bloom()
+	render_stack.setup_overlay_layer()
+	_setup_render_lights()
+	_setup_render_systems()
+
+
+# Cars, scenery and items in this node's own _draw are lit objects.
+func _setup_render_layers() -> void:
 	light_mask = RenderStack.MASK_OBJECTS
 	var body_shading := ShaderMaterial.new()
 	body_shading.shader = preload("res://scripts/render/vehicle_shading.gdshader")
 	material = body_shading
 	render_stack = RenderStack.new()
 	add_child(render_stack)
-	render_stack.setup(self)
+	render_stack.setup_core(self)
+
+
+func _setup_render_lights() -> void:
 	lighting_fx = Lighting.new()
 	render_stack.add_child(lighting_fx)
 	lighting_fx.setup(self, render_stack)
 	render_stack.add_system(lighting_fx)
+
+
+func _setup_render_systems() -> void:
 	fog_fx = FogFx.new()
 	fog_fx.name = "FogFx"
 	# FogFx owns a viewport and an overlay child of the stack, so it has to be
@@ -404,6 +436,32 @@ func _setup_render() -> void:
 	render_stack.finish_setup()
 	render_stack.apply_preset(gfx_level, gfx_target_fps)
 
+
+func _start_render_steps() -> void:
+	# One heavy step per frame. Every new CanvasItem compiles its shader the
+	# first time it draws, so the frames in between keep the splash animating:
+	# the first Game used to freeze it for ~0.7 s. Main waits for
+	# startup_render_ready before it builds the menu.
+	set_process(false)
+	_setup_render_layers()
+	await get_tree().process_frame
+	render_stack.setup_layers()
+	await get_tree().process_frame
+	render_stack.setup_layers_fx()
+	await get_tree().process_frame
+	render_stack.setup_buffers()
+	await get_tree().process_frame
+	render_stack.setup_bloom()
+	await get_tree().process_frame
+	render_stack.setup_overlay_layer()
+	await get_tree().process_frame
+	_setup_render_lights()
+	await get_tree().process_frame
+	_setup_render_systems()
+	await get_tree().process_frame
+	start_demo()
+	set_process(true)
+	startup_render_ready.emit()
 
 # Applied from the settings screen; takes effect on the next frame.
 func set_graphics(level: int, target_fps := 60) -> void:

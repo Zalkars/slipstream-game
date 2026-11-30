@@ -261,6 +261,7 @@ func _ready() -> void:
 		await get_tree().process_frame
 	game = Game.new()
 	game.name = "Game"
+	game.staged_startup = stagger_startup
 	game.use_3d_cars = cars_3d
 	game.gfx_level = _gfx_effective_level()
 	game.gfx_target_fps = fps_limit
@@ -281,7 +282,10 @@ func _ready() -> void:
 	game.duel_milestone.connect(_on_duel_milestone)
 	game.challenge_hud_changed.connect(_on_challenge_hud)
 	if stagger_startup:
-		await get_tree().process_frame
+		# The game builds its render stack over the next frames while the splash
+		# animates; the menu is built afterwards, so two heavy stages never land in
+		# the same frame.
+		await game.startup_render_ready
 
 	ui = CanvasLayer.new()
 	ui.layer = 5

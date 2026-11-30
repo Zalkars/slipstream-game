@@ -63,6 +63,8 @@ static var _cone_texs: Array = []
 static var _point_tex: ImageTexture
 static var _pool_tex: ImageTexture
 static var _overhead_tex: ImageTexture
+static var _tex_task := -1  # WorkerThreadPool task for prewarm_textures_async
+static var _tex_images: Array = []  # built off-thread, uploaded by _make_textures
 
 
 func setup(p_game, p_stack) -> void:
@@ -146,7 +148,10 @@ static func cone_for(spread: float) -> ImageTexture:
 # the bumper (bottom centre of the image); the two lamps at +-lamp of the
 # half-width throw overlapping cones up the image, with a hot zone just past
 # the cutoff and a long soft throw. No hard edges anywhere.
-static func _make_cone(lamp_nx: float) -> ImageTexture:
+# Pixel data only: every session uses the same textures, so the splash can
+# build them on a worker thread (prewarm_textures_async) and leave nothing but
+# the upload to the first Game.
+static func _cone_image(lamp_nx: float) -> Image:
 	var w := 128
 	var h := 256
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -171,17 +176,21 @@ static func _make_cone(lamp_nx: float) -> ImageTexture:
 			a *= 1.0 - smoothstep(0.66, 0.98, absf(nx))
 			var c := clampf(a, 0.0, 1.0)
 			img.set_pixel(x, y, Color(c, c, c, 1.0))
-	return ImageTexture.create_from_image(img)
+	return img
 
 
-static func _make_textures() -> void:
-	if _cone_tex != null:
+# Builds the pixels off the main thread; the splash calls this while the logo
+# animates, so the first Game does not pay ~130 ms for them.
+static func prewarm_textures_async() -> void:
+	if _cone_tex != null or _tex_task >= 0:
 		return
-	_cone_texs.clear()
-	for sp in CONE_SPREADS:
-		_cone_texs.append(_make_cone(float(sp)))
-	_cone_tex = cone_for(0.14)
+	_tex_task = WorkerThreadPool.add_task(_build_texture_images, false, "lighting textures")
 
+
+static func _build_texture_images() -> void:
+	var cones: Array = []
+	for sp in CONE_SPREADS:
+		cones.append(_cone_image(float(sp)))
 	var s := 128
 	var pimg := Image.create(s, s, false, Image.FORMAT_RGBA8)
 	var pool := Image.create(s, s, false, Image.FORMAT_RGBA8)
@@ -193,8 +202,6 @@ static func _make_textures() -> void:
 			pimg.set_pixel(x, y, Color(p, p, p, 1.0))
 			var q := a * a * (3.0 - 2.0 * a)
 			pool.set_pixel(x, y, Color(1, 1, 1, q))
-	_point_tex = ImageTexture.create_from_image(pimg)
-	_pool_tex = ImageTexture.create_from_image(pool)
 	# Street-lamp pool seen from above: a bright core under the lamp head, an
 	# elliptical pool along the road (1 : 1.4) and a soft wide skirt.
 	var oimg := Image.create(s, s, false, Image.FORMAT_RGBA8)
@@ -208,7 +215,27 @@ static func _make_textures() -> void:
 			var skirt := pow(clampf(1.0 - d, 0.0, 1.0), 3.0) * 0.18
 			var v := clampf(pool_v + core + skirt, 0.0, 1.0)
 			oimg.set_pixel(x, y, Color(v, v, v, 1.0))
-	_overhead_tex = ImageTexture.create_from_image(oimg)
+	_tex_images = [cones, pimg, pool, oimg]
+
+
+static func _make_textures() -> void:
+	if _cone_tex != null:
+		return
+	# A prewarm started by the splash may still be running; waiting for it here
+	# is cheaper than building the same pixels a second time.
+	if _tex_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_tex_task)
+		_tex_task = -1
+	if _tex_images.is_empty():
+		_build_texture_images()
+	_cone_texs.clear()
+	for img in _tex_images[0]:
+		_cone_texs.append(ImageTexture.create_from_image(img))
+	_cone_tex = cone_for(0.14)
+	_point_tex = ImageTexture.create_from_image(_tex_images[1])
+	_pool_tex = ImageTexture.create_from_image(_tex_images[2])
+	_overhead_tex = ImageTexture.create_from_image(_tex_images[3])
+	_tex_images.clear()
 
 
 # --- source collection ------------------------------------------------------
