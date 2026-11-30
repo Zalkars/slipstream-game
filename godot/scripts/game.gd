@@ -346,6 +346,10 @@ func _ready() -> void:
 	# The splash drives the render stack; nothing may simulate before it is done.
 	if staged_startup:
 		set_process(false)
+		# Drawn before the stack owns the layers, the world goes straight to the
+		# main viewport: 9 230 draw calls and 92 843 objects in one frame. Hidden
+		# until the stack is ready, the same world costs a couple hundred calls.
+		visible = false
 	var rf := load("res://fonts/Rajdhani-Bold.ttf") as Font
 	_hud_font = rf if rf != null else ThemeDB.fallback_font
 	run_rng.seed = 1729
@@ -357,6 +361,7 @@ func _ready() -> void:
 		overhead_spacing = maxf(6000.0, overhead_spacing)
 	roadside_art = ROADSIDE_ART.new()
 	roadside_art.name = "RoadsideArt"
+	roadside_art.staged_bake = staged_startup
 	add_child(roadside_art)
 	race_art = RACE_ART.new()
 	race_art.name = "RaceArt"
@@ -459,6 +464,12 @@ func _start_render_steps() -> void:
 	await get_tree().process_frame
 	_setup_render_systems()
 	await get_tree().process_frame
+	# The roadside atlas bakes over these frames; the world shows up with it.
+	var atlas_wait := 0
+	while roadside_art.atlas == null and atlas_wait < 60:
+		await get_tree().process_frame
+		atlas_wait += 1
+	visible = true
 	start_demo()
 	set_process(true)
 	startup_render_ready.emit()

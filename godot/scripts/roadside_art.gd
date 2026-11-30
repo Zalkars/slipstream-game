@@ -29,17 +29,25 @@ const BARN := 17
 const GARAGE := 18
 const APARTMENT := 19
 const BUILDINGS := preload("res://art/roadside/buildings.gd")
+# Slices of the procedural sheet baked per frame while the splash is up.
+const BAKE_PASSES := 6
 var atlas: ImageTexture
 var building_textures: Array[Texture2D] = []
 var building_shadows: Array[Texture2D] = []
 var building_entries: Array = []
+# Set by Game before it adds this node: the atlas is baked over several frames.
+var staged_bake := false
 
 
 class Sheet extends Node2D:
+	# Baking every kind in one frame is ~9 000 draw calls, so a staged startup
+	# hands the sheet a slice of kinds per frame and keeps the splash moving.
+	var kinds: Array = []
+
 	func _draw() -> void:
-		for kind in range(TYPES):
+		for kind in kinds:
 			for variant in range(VARIANTS):
-				var index := kind * VARIANTS + variant
+				var index: int = kind * VARIANTS + variant
 				draw_set_transform(Vector2((index % COLS) * CELL + CELL / 2,
 					int(index / COLS) * CELL + CELL / 2))
 				RoadsideArt.paint(self, kind, variant)
@@ -50,15 +58,26 @@ func _ready() -> void:
 	vp.size = Vector2i(COLS * PIXELS, int(ceil(float(TYPES * VARIANTS) / COLS)) * PIXELS)
 	vp.transparent_bg = true
 	vp.disable_3d = true
-	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
 	var sheet := Sheet.new()
 	sheet.scale = Vector2.ONE * float(PIXELS) / float(CELL)
 	vp.add_child(sheet)
 	add_child(vp)
-	await RenderingServer.frame_post_draw
-	if not is_inside_tree():
-		return
+	request_building_textures()
+	var passes := BAKE_PASSES if staged_bake else 1
+	for pass_index in range(passes):
+		var kinds: Array = []
+		for kind in range(TYPES * pass_index / passes, TYPES * (pass_index + 1) / passes):
+			kinds.append(kind)
+		sheet.kinds = kinds
+		sheet.queue_redraw()
+		# Every pass adds to the same target; only the first one clears it.
+		if pass_index > 0:
+			vp.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		await RenderingServer.frame_post_draw
+		if not is_inside_tree():
+			return
 	var img := vp.get_texture().get_image()
 	if img != null and not img.is_empty():
 		img.generate_mipmaps()
@@ -66,8 +85,26 @@ func _ready() -> void:
 	vp.queue_free()
 	building_entries = BUILDINGS.ENTRIES
 	for entry in building_entries:
-		building_textures.append(load(entry.path))
-		building_shadows.append(load(entry.shadow_path))
+		building_textures.append(_entry_texture(entry.path))
+		building_shadows.append(_entry_texture(entry.shadow_path))
+
+
+# Loading the building sheets on the main thread cost ~140 ms in the frame the
+# splash revealed the menu; the loader threads now have the bake frames to work.
+static func request_building_textures() -> void:
+	for entry in BUILDINGS.ENTRIES:
+		for path in [entry.path, entry.shadow_path]:
+			if not ResourceLoader.has_cached(path):
+				ResourceLoader.load_threaded_request(path)
+
+
+static func _entry_texture(path: String) -> Texture2D:
+	if ResourceLoader.has_cached(path):
+		return ResourceLoader.load(path) as Texture2D
+	var res = ResourceLoader.load_threaded_get(path)
+	if res == null:
+		res = load(path)
+	return res as Texture2D
 
 
 func draw_building(ci: CanvasItem, street_edge: Vector2, kind: int,
