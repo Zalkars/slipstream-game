@@ -48,7 +48,7 @@ var _pages: Array = []
 var _lit_pages: Array = []  # CanvasTexture(diffuse + normal) per page, or null
 var _lit_ready := false     # false while a preset switch waits for normal pages
 # Set from the preset by Lighting. Turning it off releases the normal atlases:
-# their only owners were the lighting wrappers, and six pages are 128 MiB.
+# their only owners were the lighting wrappers, and six pages are 32 MiB.
 var normal_maps := true:
 	set(value):
 		if value == normal_maps:
@@ -68,10 +68,10 @@ var _env: Environment
 # when the session drew painted 2D cars.
 static var _pending: Array = []
 
-# The six normal atlases are 128 MiB of texture memory and only pay off when
-# the preset lights the cars: Low drops the normal term from the shader. The
-# splash preloads before any scene has read the settings, so the saved preset
-# is read here to keep a Low session from decoding them at all.
+# The six normal atlases are 32 MiB of texture memory and only pay off when the
+# preset lights the cars: Low drops the normal term from the shader. The splash
+# preloads before any scene has read the settings, so the saved preset is read
+# here to keep a Low session from decoding them at all.
 const SAVE_PATH := "user://slipstream.cfg"
 
 # Decodes the atlas pages on the loader threads. The splash calls this as soon
