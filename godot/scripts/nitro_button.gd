@@ -7,9 +7,19 @@ extends Control
 signal tapped
 
 const SEGMENTS := 3
+# Seconds a full tank takes to burn off or to appear after a pickup. A quick
+# tap removes one charge; a double tap burns the rest. Both animate instead of
+# snapping, so the ring reads as fuel leaving the tank.
+const DRAIN_TIME := 0.5
+const GAIN_TIME := 0.12
+const MIN_TWEEN := 0.05
 
 var segments := SEGMENTS
 var charge := 0.0
+var shown_charge := 0.0
+var _tween_from := 0.0
+var _tween_time := 0.0
+var _tween_dur := 0.0
 var active := false
 var full_boost := false
 var shield_ready := false
@@ -33,6 +43,9 @@ func reset() -> void:
 	full_boost = false
 	shield_ready = false
 	_flash = 0.0
+	_tween_dur = 0.0
+	_tween_time = 0.0
+	shown_charge = charge
 	queue_redraw()
 
 
@@ -46,11 +59,17 @@ func set_segments(s: int) -> void:
 func set_charge(v: float) -> void:
 	var max_v := float(segments) / float(SEGMENTS)
 	v = clampf(v, 0.0, max_v)
-	if absf(v - charge) > 0.002:
-		if v > charge + 0.05:
-			_flash = 1.0
-		charge = v
-		queue_redraw()
+	if absf(v - charge) <= 0.002:
+		return
+	if v > charge + 0.05:
+		_flash = 1.0
+	# A new change lands on top of a running animation: continue from where the
+	# ring is now so a second tap never makes it jump.
+	_tween_from = shown_charge
+	_tween_time = 0.0
+	_tween_dur = maxf(MIN_TWEEN, absf(v - shown_charge) * (DRAIN_TIME if v < shown_charge else GAIN_TIME))
+	charge = v
+	queue_redraw()
 
 
 func set_active(v: bool, full := false) -> void:
@@ -71,6 +90,14 @@ func _process(delta: float) -> void:
 	var dirty := false
 	if _flash > 0.0:
 		_flash = maxf(0.0, _flash - delta * 2.0)
+		dirty = true
+	if _tween_dur > 0.0:
+		_tween_time = minf(_tween_time + delta, _tween_dur)
+		var k := _tween_time / _tween_dur
+		shown_charge = lerpf(_tween_from, charge, 1.0 - pow(1.0 - k, 1.5))
+		if _tween_time >= _tween_dur:
+			shown_charge = charge
+			_tween_dur = 0.0
 		dirty = true
 	if active or _flash > 0.0 or shield_ready or charge >= 1.0 - 0.001:
 		dirty = true
@@ -97,14 +124,27 @@ func _draw() -> void:
 	var span := TAU / float(segments)
 	var gap := 0.12
 	var start := -PI * 0.5 + gap * 0.5
+	var lit_tank := shown_charge * float(SEGMENTS)
+	var held_tank := charge * float(SEGMENTS)
 	for i in range(segments):
 		var a0 := start + span * float(i)
 		var a1 := a0 + span - gap
 		draw_arc(c, ring_r, a0, a1, 24, Color(1, 1, 1, 0.09), 7.0, true)
-		var frac := clampf(charge * float(SEGMENTS) - float(i), 0.0, 1.0)
-		if frac > 0.01:
-			var col := Color("#ffd06b") if active else (Color("#5ce1e6") if (shield_ready and i < 3) else Color("#f2b134"))
-			draw_arc(c, ring_r, a0, a0 + (a1 - a0) * frac, 24, col, 7.0, true)
+		var lit := clampf(lit_tank - float(i), 0.0, 1.0)
+		var held := clampf(held_tank - float(i), 0.0, 1.0)
+		var col := Color("#ffd06b") if active else (Color("#5ce1e6") if (shield_ready and i < 3) else Color("#f2b134"))
+		if lit > 0.01:
+			draw_arc(c, ring_r, a0, a0 + (a1 - a0) * lit, 24, col, 7.0, true)
+		# The ring catches up with the real charge: the part still draining is
+		# drawn as a bright ember that shrinks into the remaining fuel.
+		var burning := lit - held
+		if burning > 0.004:
+			var a_from := a0 + (a1 - a0) * held
+			var a_to := a0 + (a1 - a0) * lit
+			var heat := clampf(burning, 0.0, 1.0)
+			var ember := col.lerp(Color.WHITE, 0.55)
+			draw_arc(c, ring_r, a_from, a_to, 24, Color(ember, 0.30 + 0.38 * heat), 7.0, true)
+			draw_circle(c + Vector2(cos(a_to), sin(a_to)) * ring_r, 3.2, Color(ember, 0.50 + 0.32 * heat))
 
 	var inner := ring_r - 14.0
 	var base := Color("#6735a8") if full_boost else (Color("#c22f27") if active else Color("#1b1f24"))

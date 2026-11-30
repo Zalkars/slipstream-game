@@ -1,8 +1,8 @@
 class_name CoinIcon
 extends Control
 
-# Gold coin with a raised rim, a recessed face and an embossed star. All
-# shapes are antialiased so the coin stays crisp at small sizes.
+# Gold coin with a raised rim, a recessed face and an embossed star, drawn
+# by UiIcons at the screen's pixel density (canvas drawing as a fallback).
 
 const RIM_DARK := Color("#7a4a06")
 const RIM := Color("#f4be3c")
@@ -19,6 +19,8 @@ func _ready() -> void:
 
 
 func _draw() -> void:
+	if UiIcons.draw(self, "coin", Rect2(Vector2.ZERO, size)):
+		return
 	var c := (size * 0.5).round()
 	var r := floorf(minf(size.x, size.y) * 0.5) - 0.5
 	if r <= 2.0:

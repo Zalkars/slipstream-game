@@ -4,7 +4,8 @@ render_mode unshaded, blend_premul_alpha;
 // Brake smoke composite. Particles are summed into a low-resolution density
 // buffer; here the field gets road-anchored billow detail, sun self-shadowing
 // along the light direction, gradient shading, ambient occlusion, scattering
-// of headlights and lamps, a soft cast shadow, and occlusion by car bodies.
+// of headlights and lamps, a soft cast shadow, and occlusion by car bodies
+// (smoke lifted over a roof stays visible on top of it).
 uniform sampler2D density_tex : filter_linear, repeat_disable;
 uniform sampler2D detail_noise : filter_linear_mipmap, repeat_enable;
 uniform vec2 screen_size = vec2(720.0, 1560.0);
@@ -86,12 +87,15 @@ void vertex() {
 
 void fragment() {
 	vec4 buffer = texture(density_tex, local / screen_size);
-	float raw = buffer.r * density_range;
-	float young = buffer.g * density_range;
-	float cast_raw = density(local - cast_offset);
-	vec4 result = vec4(0.0);
 	float visibility = body_visibility(local);
-	if ((raw > 0.004 || cast_raw > 0.004) && visibility > 0.001) {
+	// Over a car body only the smoke riding above the roof remains, a little
+	// thinner where it streams over the glass and metal.
+	float total = buffer.r * density_range;
+	float raw = mix(min(buffer.b * density_range * 0.65, total), total, visibility);
+	float young = buffer.g * density_range * raw / max(total, 0.001);
+	float cast_raw = density(local - cast_offset) * visibility;
+	vec4 result = vec4(0.0);
+	if (raw > 0.004 || cast_raw > 0.004) {
 		// Detail lives on the road, so the billows travel with the cloud
 		// instead of sliding through it as the camera follows the car.
 		vec2 road = vec2(local.x, local.y - scroll);
@@ -144,5 +148,5 @@ void fragment() {
 		float cast = (1.0 - exp(-cast_raw * 0.45)) * 0.20 * sun_strength * (1.0 - alpha);
 		result = vec4(smoke * alpha, alpha + cast * (1.0 - alpha));
 	}
-	COLOR = result * visibility;
+	COLOR = result;
 }

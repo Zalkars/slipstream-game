@@ -53,6 +53,12 @@ func run() -> void:
 						for i in range(count):
 							check(parts[i].x + parts[i].y <= VehicleShadows.MAX_EDGES, "Projected edges fit uniform budget")
 						check(float(mat.get_shader_parameter("contact_strength")) > 0.0, "Tyre contact survives night and weather")
+						var contact: Vector3 = mat.get_shader_parameter("tyre_contact")
+						var box: Vector2 = mat.get_shader_parameter("box")
+						check(contact.x + contact.y < box.x * 0.47,
+							"Tyre contacts stay beneath the vehicle instead of forming side tabs")
+						if bool(mat.get_shader_parameter("third_axle")):
+							check(contact.z < box.y * 0.061, "Truck tyre contacts match wheel radius, not a fixed car-length fraction")
 	# Sun stays in world space when the car turns; test a point inside the
 	# raised body volume's ground projection for several rotations.
 	game._snap_challenge_weather(0.05, Game.WEATHER_CLEAR)

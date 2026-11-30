@@ -75,7 +75,37 @@ func run() -> void:
 	main._show_settings(false)
 	await _wait(0.5)
 	await _shot("ui_settings")
+	main.show_challenges()
+	await _wait(0.6)
+	await _shot("ui_challenges")
+	await _icon_sheet()
 	get_tree().quit()
+
+
+# Every vector icon at menu sizes over a plain backdrop (shots/ui_icons.png).
+func _icon_sheet() -> void:
+	var sheet := ColorRect.new()
+	sheet.color = Color("#13161a")
+	sheet.size = Vector2(720, 1560)
+	var layer := CanvasLayer.new()
+	layer.layer = 100
+	_vp.add_child(layer)
+	layer.add_child(sheet)
+	var kinds := ["play", "play_ring", "pause", "back", "previous", "next", "swipe", "grid",
+		"trophy", "garage", "gear", "info", "help", "flag", "bolt", "coin"]
+	for i in kinds.size():
+		var at := Vector2(30 + (i % 4) * 170, 40 + floori(i / 4.0) * 170)
+		var glyph := UiKit.Glyph.new(kinds[i], Color("#f3f1ec"), 64)
+		glyph.position = at
+		glyph.size = Vector2(64, 64)
+		sheet.add_child(glyph)
+		var badge := UiKit.Badge.new(kinds[i], Color("#f2b134"), 58)
+		badge.position = at + Vector2(78, 4)
+		badge.size = Vector2(58, 58)
+		sheet.add_child(badge)
+	await _frames(2)
+	await _shot("ui_icons")
+	layer.queue_free()
 
 
 func _buttons(root: Node) -> Array:

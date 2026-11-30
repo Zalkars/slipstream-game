@@ -210,9 +210,12 @@ void fragment() {
 	// --- water ---
 	// Drying is uneven: wheel tracks clear first, ruts and low spots last.
 	float bias = track * 0.30 * (1.0 - A.z) - (big.a - 0.5) * 0.55 - track * A.z * 0.25 + paint * 0.1;
-	float wet = clamp(wetness * 1.35 - bias * (1.0 - wetness * 0.6), 0.0, 1.0) * step(0.001, wetness);
-	wet *= 1.0 - C.x * 0.55;  // drainage asphalt sheds water
-	col *= 1.0 - wet * (0.28 - A.w * 0.08);
+	// A thin film remains visible between puddles after the rain. Scale the
+	// drying variation with the film so patches cannot stay wet at zero water.
+	float film = pow(clamp(wetness, 0.0, 1.0), 0.65);
+	float wet = clamp(film * (1.12 - bias * 0.65), 0.0, 1.0);
+	wet *= 1.0 - C.x * 0.35;  // drainage asphalt sheds water
+	col *= 1.0 - wet * (0.48 - A.w * 0.13);
 	col = mix(col, col * vec3(0.92, 0.96, 1.05), wet);
 
 	COLOR = vec4(col, 1.0);
@@ -225,7 +228,7 @@ void fragment() {
 	//NORMALS NORMAL_MAP = n * 0.5 + 0.5;
 	float spec = 0.05 + wet * 0.85 + paint * 0.25 + stud * 0.9;
 	v_spec = spec;
-	v_shine = mix(0.12, 0.92, wet);
+	v_shine = mix(0.12, 0.82, wet);
 	// Soft sun glint by day (the sun is not a Light2D: it would light every
 	// layer at full-screen cost).
 	vec3 L = normalize(vec3(-0.35, 0.55, 0.76));

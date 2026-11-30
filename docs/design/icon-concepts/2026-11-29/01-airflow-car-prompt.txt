@@ -1,0 +1,7 @@
+SLIPSTREAM: Airflow + car
+Tool: built-in image_gen
+Base: user attachment (01-airflow)
+Reference: 05-night-drift.png, car appearance only
+
+Use case: precise-object-edit. Edit Image 1, the ivory sculpted S with two red airflow swooshes on a dark diagonal-texture background. Image 2 is ONLY a reference for the small red sports car seen from directly above. Add a similar small red top-down sports car above the upper right arm of the S in Image 1, pointing to the right, about 16% of the full canvas width. Position it in the dark space immediately above the white upper arm, with a little breathing room, similar to the placement in Image 2. Give it black windshield and rear glass, a clear red roof, subtle sculpted red body highlights, and a short fine red trajectory trailing left that subtly blends into the existing red upper glow. The car should feel like part of this racing logo and match its restrained tactile depth. Preserve Image 1's exact S shape, position, size, ivory color, bevel, lower red airflow ribbons, background texture, framing and square composition. Do not turn the background into wet asphalt and do not import Image 2's S or overall composition. This is one small addition to Image 1, not a redesign. No text, no extra objects, no border, no rounded-square mask.
+

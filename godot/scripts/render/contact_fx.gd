@@ -14,10 +14,11 @@ extends RefCounted
 #   rubber with longitudinal grooves; wet: lighter tracks squeezing water
 #   away; after a puddle, wet footprints on dry asphalt. All baked once into
 #   the road buffer.
-# Brake smoke: hard dry braking sheds rubber smoke from each tyre while the
+# Brake smoke: hard braking sheds rubber smoke from each tyre while the
 #   car sheds speed. The cloud is carried by the wakes of the cars, parts
-#   around their bodies, rolls in a divergence-free swirl and lingers for
-#   several seconds; TyreSmoke renders it as one lit density field.
+#   around their sides and rides over their roofs, rolls in a divergence-free swirl and lingers for
+#   several seconds; TyreSmoke renders it as one lit density field. After
+#   rain the damp tyres give a 20% density cloud, recovering as they dry.
 
 var game  # Game
 var stack  # RenderStack
@@ -36,7 +37,10 @@ var _smoke_level := 0.0
 var _smoke_clock := 0.0
 const SMOKE_RATE := 72.0       # particles per second per tyre at full slip, Ultra
 const SMOKE_TAIL := 0.65       # s, hot tyres keep smoking after the hardest bite
-const SMOKE_FOLLOW := 2.2      # 1/s, how quickly smoke takes up the local air speed
+const SMOKE_FOLLOW := 2.2      # 1/s, how quickly smoke takes up the ambient air speed
+const SMOKE_BODY_FOLLOW := 8.0  # 1/s, air displaced by a car settles this fast once it passes
+const SMOKE_CONTACT_FOLLOW := 30.0  # 1/s extra right at a body, where the air is forced
+const SMOKE_ROOF := 0.6        # height (0 road .. 1 well above) at which smoke clears the roofs
 const SMOKE_LIFE := Vector2(5.0, 7.5)
 var _bursts: Array = []  # {p, life, energy}
 var _prev_wheels: Array = []
@@ -331,10 +335,18 @@ func _update_smoke(dt: float) -> void:
 	smoke_renderer.sync(smoke, _smoke_clock)
 
 
+static func brake_smoke_density(wet: float, rain: float, puddle: float) -> float:
+	# Damp asphalt still gives feedback after rain, while falling rain and
+	# standing water cool the tyres. Only the visual density changes.
+	var density := lerpf(0.20, 1.0, 1.0 - smoothstep(0.10, 0.30, wet))
+	return density * (1.0 - smoothstep(0.02, 0.12, rain)) \
+		* (1.0 - smoothstep(0.02, 0.15, puddle))
+
+
 func _emit_brake_smoke(elapsed: float, speed: float, deceleration: float) -> void:
-	var dry := 1.0 - smoothstep(0.10, 0.30, float(game.wetness))
+	var density := brake_smoke_density(float(game.wetness), float(game.rain_amount), float(game.puddle_depth))
 	var active: bool = game.running and not game.demo and not game.crashed and not game.paused \
-		and not game.rewinding and game.braking and not game.overheated and dry > 0.0
+		and not game.rewinding and game.braking and not game.overheated and density > 0.0
 	if not active:
 		# Rolling tyres stop smoking at once. Stagger the four tyres so the
 		# next plume does not start as rows of paired, identical puffs.
@@ -346,7 +358,7 @@ func _emit_brake_smoke(elapsed: float, speed: float, deceleration: float) -> voi
 	# Smoke follows the rubber actually shed: the initial bite, then the hard
 	# deceleration that follows it, with a short tail while the tyres stay hot.
 	var target := maxf(float(game.brake_response.mark_level), smoothstep(700.0, 3200.0, deceleration))
-	target *= smoothstep(220.0, 520.0, speed) * dry
+	target *= smoothstep(220.0, 520.0, speed)
 	_smoke_level = maxf(target, _smoke_level * exp(-elapsed / SMOKE_TAIL))
 	if _smoke_level < 0.12:
 		return
@@ -359,10 +371,10 @@ func _emit_brake_smoke(elapsed: float, speed: float, deceleration: float) -> voi
 		while float(_smoke_credit[wheel]) >= 1.0:
 			_smoke_credit[wheel] -= 1.0
 			if smoke.size() < capacity:
-				_emit_smoke(wheel, _smoke_level, budget)
+				_emit_smoke(wheel, _smoke_level, budget, density)
 
 
-func _emit_smoke(wheel: int, level: float, budget: float) -> void:
+func _emit_smoke(wheel: int, level: float, budget: float, density: float) -> void:
 	var position := _wheel_pos(wheel) + Vector2(_smoke_rng.randf_range(-3.0, 3.0), _smoke_rng.randf_range(-5.0, 5.0))
 	var side := -1.0 if wheel % 2 == 0 else 1.0
 	var grow := pow(1.0 / budget, 0.35)
@@ -372,8 +384,8 @@ func _emit_smoke(wheel: int, level: float, budget: float) -> void:
 		"v": Vector2(side * _smoke_rng.randf_range(40.0, 150.0), -float(game.speed) * _smoke_rng.randf_range(0.42, 0.62)),
 		"age": 0.0, "max": _smoke_rng.randf_range(SMOKE_LIFE.x, SMOKE_LIFE.y),
 		"size": size, "grow": float(game.car_w) * _smoke_rng.randf_range(0.85, 1.35) * grow,
-		"mass": lerpf(2.2, 3.2, level) * (1.0 if wheel < 2 else 0.85),
-		"r": size, "d": 0.0, "youth": 1.0,
+		"mass": lerpf(2.2, 3.2, level) * (1.0 if wheel < 2 else 0.85) * density,
+		"r": size, "d": 0.0, "youth": 1.0, "h": 0.0, "kick": Vector2.ZERO,
 		"seed": _smoke_rng.randf(), "spin": _smoke_rng.randf_range(-0.3, 0.3), "rot": _smoke_rng.randf() * TAU,
 		"wheel": wheel})
 
@@ -382,6 +394,7 @@ func _advance_smoke(elapsed: float, scroll: float) -> void:
 	var bodies: Array = smoke_renderer.obstacles
 	var wind_velocity := Vector2(float(game.wind) * 15.0, 0.0)
 	var follow := 1.0 - exp(-elapsed * SMOKE_FOLLOW)
+	var contacts: Array = []
 	for i in range(smoke.size() - 1, -1, -1):
 		var m: Dictionary = smoke[i]
 		var age := float(m.age) + elapsed
@@ -394,26 +407,28 @@ func _advance_smoke(elapsed: float, scroll: float) -> void:
 		var road_p: Vector2 = m.road_p
 		var p := road_p + Vector2(0.0, scroll)
 		var v: Vector2 = m.v
+		var kick: Vector2 = m.get("kick", Vector2.ZERO)
+		var h := float(m.get("h", 0.0))
+		var above := h >= SMOKE_ROOF
 		var air := wind_velocity + _swirl(road_p, _smoke_clock, float(m.seed)) * (0.5 + minf(age, 2.0) * 0.45)
-		var reach := radius * 0.5
+		# Air displaced by the bodies, superposed over the ambient flow.
+		var flow := Vector2.ZERO
+		var contact := 0.0
+		var lift := 0.0
+		var on_roof := false
+		var pad := 4.0 + radius * 0.08
+		var side_pick := 1.0 if float(m.seed) >= 0.5 else -1.0
+		contacts.clear()
 		for body: Dictionary in bodies:
 			var half: Vector2 = body.half
 			var offset := p - Vector2(body.p)
-			if absf(offset.x) > half.x * 3.0 + radius or offset.y < -half.y * 1.6 - radius or offset.y > half.y * 9.0:
+			if absf(offset.x) > half.x * 4.5 + radius * 0.5 or offset.y > half.y * 6.0 \
+					or offset.y < -half.y - half.x * 4.0 - radius * 0.5:
 				continue
 			var angle := float(body.angle)
 			var local := offset.rotated(-angle)
 			var body_v: Vector2 = body.v
 			var body_speed := float(body.speed)
-			# Wake: air behind a moving body is dragged along with it and
-			# drawn into the low pressure right behind the rear bumper.
-			if local.y > half.y:
-				var behind := local.y - half.y
-				var lateral := local.x / (half.x * 1.6 + radius * 0.4)
-				var w := exp(-behind / (half.y * 3.6)) * exp(-lateral * lateral)
-				var close := exp(-behind / (half.y * 0.9))
-				var draw_in := Vector2(-signf(local.x) * body_speed * 0.07 * close * minf(absf(lateral), 1.0), 0.0)
-				air += body_v * 0.9 * w + draw_in.rotated(angle)
 			var nearest := local.clamp(-half, half)
 			var delta := local - nearest
 			var distance := delta.length()
@@ -425,33 +440,86 @@ func _advance_smoke(elapsed: float, scroll: float) -> void:
 				normal = Vector2(signf(local.x) if local.x != 0.0 else 1.0, 0.0) if gap.x < gap.y \
 					else Vector2(0.0, signf(local.y) if local.y != 0.0 else 1.0)
 				distance = -minf(gap.x, gap.y)
-			var influence := half.x * 1.6 + reach
-			if distance < influence:
-				var world_normal := normal.rotated(angle)
-				var falloff := 1.0 - smoothstep(reach * 0.5, influence, distance)
-				# The nose shoves the cloud aside, mostly sideways as air spills
-				# around the body; the flanks drag it along.
-				var approach := maxf(0.0, body_v.dot(world_normal))
-				var spill := world_normal
-				if normal.y < -0.3:
-					spill = Vector2((1.0 if local.x >= 0.0 else -1.0) * 1.4, normal.y).normalized().rotated(angle)
-				air += spill * approach * 0.9 * falloff + body_v * 0.30 * falloff * (1.0 - absf(normal.y))
-				if distance < reach:
-					p += world_normal * (reach - distance)
-					var inward := (v - body_v).dot(world_normal)
-					if inward < 0.0:
-						v -= world_normal * inward
-		v += (air - v) * follow
+			var reach := half.x * 1.1 + radius * 0.15
+			var near := exp(-maxf(distance, 0.0) / reach)
+			if above:
+				if distance < pad + 4.0:
+					# Smoke riding over the roof: only a thin boundary layer
+					# drags it along.
+					on_roof = true
+					flow += body_v * 0.2 * near
+					contact = maxf(contact, 0.5 * near)
+			else:
+				# In the body frame the air streams backwards at the body's speed.
+				# Against the nose and front corners its inflow is turned along
+				# the surface, spilling round the side the smoke is already on.
+				var inflow := maxf(0.0, normal.y * -body_speed)
+				if inflow > 0.0:
+					var tangent := Vector2(-normal.y, normal.x)
+					var lean := signf(local.x) if absf(local.x) > 1.5 else side_pick
+					if tangent.dot(Vector2(lean * 0.6, 1.0)) < 0.0:
+						tangent = -tangent
+					# Near the centre line it rides up the bonnet and windscreen
+					# instead; off-centre smoke trapped at the nose goes over too,
+					# more slowly, so no puff is ever bulldozed ahead of a car.
+					var centre := 0.0
+					if normal.y < -0.5 and distance > -3.0:
+						centre = 1.0 - smoothstep(0.3, 0.8, absf(local.x) / half.x)
+						var climb := 1.0 - smoothstep(pad, pad + half.x * 0.9 + radius * 0.15, distance)
+						lift = maxf(lift, climb * lerpf(0.35, 1.0, centre))
+					flow += ((normal * 0.7 + tangent * 1.3 * (1.0 - 0.8 * centre)) * inflow * near).rotated(angle)
+					contact = maxf(contact, near)
+				else:
+					# Flanks: a thin boundary layer, not a conveyor belt.
+					flow += body_v * 0.12 * near * (1.0 - absf(normal.y))
+				if distance < pad:
+					contacts.append([normal.rotated(angle), distance, body_v])
+			# Wake: dragged along close behind the bumper and pulled in by its
+			# low pressure, then spreading sideways and slowing down, so the
+			# plume opens up instead of following the car as a clump.
+			if local.y > half.y:
+				var behind := local.y - half.y
+				var spread := half.x * (1.1 + behind / (half.y * 2.0)) + radius * 0.3
+				var lateral := local.x / spread
+				var w := exp(-behind / (half.y * 1.6)) * exp(-lateral * lateral)
+				var close := exp(-behind / (half.y * 0.6))
+				var side := signf(local.x)
+				var wake := Vector2(side * body_speed * (0.10 * w * (1.0 - close) - 0.10 * close * minf(absf(lateral), 1.0)),
+					-body_speed * 0.5 * w)
+				flow += wake.rotated(angle)
+				contact = maxf(contact, w * 0.6)
+		if lift > h:
+			h = lift
+		elif on_roof:
+			h = maxf(h, SMOKE_ROOF + 0.1)
+		elif lift <= 0.0:
+			h = maxf(0.0, h - elapsed * 2.5)
+		# Smoke is nearly weightless: the body-driven part of its motion
+		# follows the displaced air quickly and dies out once a car has
+		# passed, while the ambient part keeps its slow, lazy drift.
+		var base := v - kick
+		base += (air - base) * follow
+		kick += (flow - kick) * (1.0 - exp(-elapsed * (SMOKE_BODY_FOLLOW + SMOKE_CONTACT_FOLLOW * contact)))
+		v = base + kick
+		if h < SMOKE_ROOF:
+			for hit: Array in contacts:
+				var world_normal: Vector2 = hit[0]
+				p += world_normal * (pad - float(hit[1]))
+				var inward := (v - Vector2(hit[2])).dot(world_normal)
+				if inward < 0.0:
+					v -= world_normal * inward
+					kick -= world_normal * inward
 		p += v * elapsed
 		m.road_p = p - Vector2(0.0, scroll)
 		m.v = v
+		m.kick = kick
+		m.h = h
 		m.r = radius
 		m.rot = float(m.rot) + float(m.spin) * elapsed
 		var progress := age / life
 		var fade := smoothstep(0.0, 0.06, age) * (1.0 - smoothstep(0.35, 1.0, progress))
 		m.d = float(m.mass) * fade * pow(float(m.size) / radius, 1.0)
 		m.youth = exp(-age / 0.9)
-
 
 # Divergence-free swirl from the curl of a slowly drifting stream function,
 # so the cloud rolls and folds without gaining or losing area.

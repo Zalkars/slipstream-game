@@ -185,6 +185,27 @@ class Shine extends Control:
 			draw_colored_polygon(piece, Color(1, 1, 1, alpha))
 
 
+# Round tinted plate with a glyph, drawn as one vector icon so the ring
+# stays an even circle (a fully rounded StyleBoxFlat shows seams).
+class Badge extends Control:
+	var kind: String
+	var tint: Color
+
+	func _init(glyph_kind: String, color: Color, dimension: float) -> void:
+		kind = glyph_kind
+		tint = color
+		custom_minimum_size = Vector2.ONE * dimension
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		var side := minf(size.x, size.y)
+		var plate := Rect2((size - Vector2(side, side)) * 0.5, Vector2(side, side))
+		if not UiIcons.draw(self, "badge", plate, tint):
+			draw_circle(size * 0.5, side * 0.5, Color(tint, 0.15), true, -1.0, true)
+			draw_arc(size * 0.5, side * 0.5 - 1.0, 0.0, TAU, 64, Color(tint, 0.38), 2.0, true)
+		UiIcons.draw(self, kind, plate.grow(-side * 0.22), tint)
+
+
 class Glyph extends Control:
 	var kind: String
 	var tint: Color
@@ -196,6 +217,8 @@ class Glyph extends Control:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	func _draw() -> void:
+		if UiIcons.draw(self, kind, Rect2(Vector2.ZERO, size), tint):
+			return
 		var c := size * 0.5
 		var u := minf(size.x, size.y) / 32.0
 		var w := maxf(1.5, 2.6 * u)
@@ -229,6 +252,10 @@ class Glyph extends Control:
 					teeth.append(c + Vector2(cos(angle + 0.12), sin(angle + 0.12)) * radius)
 				draw_colored_polygon(teeth, tint)
 				draw_circle(c, 4.6 * u, Color(0.07, 0.08, 0.10), true, -1.0, true)
+			"info":
+				draw_arc(c, 13 * u, 0, TAU, 40, tint, w, true)
+				draw_circle(c + Vector2(0, -6) * u, 1.8 * u, tint, true, -1.0, true)
+				draw_line(c + Vector2(0, -0.5) * u, c + Vector2(0, 7) * u, tint, w, true)
 			"help":
 				draw_arc(c, 13 * u, 0, TAU, 40, tint, w, true)
 				draw_arc(c + Vector2(0, -3.5) * u, 4.6 * u, PI, TAU + PI * 0.35, 16, tint, w, true)

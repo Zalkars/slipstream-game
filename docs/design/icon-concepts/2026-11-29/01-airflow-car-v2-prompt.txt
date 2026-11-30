@@ -1,0 +1,8 @@
+Tool: built-in image_gen
+
+Use case: precise-object-edit.
+IMAGE 1 IS THE EDIT TARGET: the sculpted ivory S logo with red aerodynamic ribbons, dark diagonal-textured background, and currently a glossy realistic car above it.
+IMAGE 2 IS A DONOR REFERENCE: copy its EXACT FLAT GRAPHIC RED CAR DESIGN and its BROAD RED TRAJECTORY, nothing else.
+User correction: the previous car was too realistic and glossy. They want the car JUST LIKE IMAGE 2. Replace ONLY Image 1's small glossy car and hairline trail with the same flat vermilion top-view sports-car silhouette from Image 2: solid red body, simple angular black windshield and rear window, black side-glass slivers, thin clean dark contour lines, subtle minimal red shading. Match the donor car's body outline, roof proportions, windshield shapes, orientation pointing right, size about 16% of square width. No metallic highlights, no photorealistic reflections, no 3D car rendering.
+Place the replacement car immediately above the S upper arm toward the upper right, with a modest gap, in the same location as Image 1's car. Behind its rear, add the donor's broad solid-red tapered curved ribbon, widening to meet the rear of the car and narrowing to a sharp tip at the upper-left turn of the S. This must be a substantial red graphic sweep, NOT a hairline or neon beam.
+Keep the entire sculpted S, its exact geometry, bevel, ivory color, dimensions, location, the bottom two red airflow ribbons, and Image 1's background unchanged. Do not import Image 2's flat S, wet asphalt, or bottom underline. Preserve square full-bleed composition. No text or additional objects.

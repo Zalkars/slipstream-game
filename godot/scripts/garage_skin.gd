@@ -64,6 +64,8 @@ class Icon extends Control:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	func _draw() -> void:
+		if UiIcons.draw(self, "play_ring" if kind == "play" else kind, Rect2(Vector2.ZERO, size), tint):
+			return
 		var center := size * 0.5
 		var points := PackedVector2Array()
 		match kind:

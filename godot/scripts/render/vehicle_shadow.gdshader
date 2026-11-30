@@ -8,6 +8,7 @@ uniform int part_count = 0;
 uniform vec2 box = vec2(100.0, 200.0);
 uniform vec3 axles = vec3(-55.0, 55.0, 0.0);
 uniform bool third_axle = false;
+uniform vec3 tyre_contact = vec3(35.0, 5.0, 12.0); // centre x, half width/length
 uniform float sun_strength = 0.0;
 uniform float contact_strength = 0.4;
 varying vec2 ground;
@@ -58,9 +59,9 @@ void fragment() {
 	float contact = (1.0 - smoothstep(-box.x * 0.05, box.x * 0.115, underbody)) * 0.72;
 	for (int i = 0; i < 3; i++) {
 		if (i == 2 && !third_axle) { break; }
-		vec2 tyre = vec2(abs(ground.x) - box.x * 0.443, ground.y - axles[i]);
-		float tyre_distance = rounded_box(tyre, box * vec2(0.060, 0.062), box.x * 0.025);
-		contact = max(contact, 1.0 - smoothstep(-0.4, 1.8, tyre_distance));
+		vec2 tyre = vec2(abs(ground.x) - tyre_contact.x, ground.y - axles[i]);
+		float tyre_distance = rounded_box(tyre, tyre_contact.yz, min(tyre_contact.y, tyre_contact.z) * 0.45);
+		contact = max(contact, 1.0 - smoothstep(-0.4, max(0.8, box.x * 0.012), tyre_distance));
 	}
 	float alpha = 1.0 - (1.0 - shadow * sun_strength) * (1.0 - contact * contact_strength);
 	COLOR = vec4(0.018, 0.026, 0.042, alpha);

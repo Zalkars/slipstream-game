@@ -12,6 +12,20 @@ const GarageCarousel = preload("res://scripts/garage_carousel.gd")
 const GaragePerkDemo = preload("res://scripts/garage_perk_demo.gd")
 const GARAGE_THUMBNAILS := preload("res://art/garage/cars.webp")
 const BrandMark = preload("res://scripts/startup/logo_mark.gd")
+const GITHUB_URL := "https://github.com/Zalkars/slipstream-game"
+const RUSTORE_URL := "https://www.rustore.ru/catalog/app/com.slipstream.game"
+const UPDATE_NOTES := [
+	"Новое начало: анимированная заставка и логотип SLIPSTREAM.",
+	"Более плавная игра: загрузка машин, музыки и погодных эффектов проходит до открытия меню.",
+	"Свайп вниз и затем вбок позволяет перестраиваться на тормозах. Удерживай свайп вбок, чтобы продолжать перестроение через полосы.",
+	"Два быстрых поворота в одну сторону переводят машину через две полосы одним движением. Двойной свайп вверх включает полное нитро.",
+	"Кольцо нитро плавно сгорает при одиночном и двойном нажатии, показывая, сколько зарядов уходит в ускорение.",
+	"После дождя асфальт остаётся заметно влажным. След шин стал длиннее, а дым на влажной дороге — лёгким, с 20% плотности сухого варианта.",
+	"Свет в тумане начинается у каждой фары, а ореолы фонарей видны заранее, без вспышек при приближении.",
+	"Исправлено растягивание карточек гаража и лишние выступы теней у грузовиков. Тени машин меняются вслед за солнцем.",
+	"Заезды стали плавнее, улучшен автоматический выбор графики и работа на экранах разных пропорций.",
+	"Старые вызовы друзей по-прежнему открываются. Заезды с рекламным возрождением больше не участвуют в дружеских дуэлях.",
+]
 
 var game: Game
 var ui: CanvasLayer
@@ -1731,7 +1745,7 @@ func _build_menu() -> void:
 		["ГАРАЖ", "", "garage", amber, show_garage],
 		["ВЫЗОВЫ", "Дуэли и вызов дня", "flag", Color("#7fe9ff"), show_challenges],
 		["НАСТРОЙКИ", "Звук и управление", "gear", Color("#b9c4d0"), func(): _show_settings(false)],
-		["КАК ИГРАТЬ", "Правила и обучение", "help", Color("#8ee6a8"), _show_how],
+		["О НАС", "Проект и обновления", "info", Color("#8ee6a8"), _show_how],
 	]
 	for i in tiles.size():
 		var spec: Array = tiles[i]
@@ -1787,22 +1801,9 @@ func _menu_chip(icon: Control, caption: String, value: Label) -> PanelContainer:
 	return chip
 
 
-func _menu_badge(glyph: String, tint: Color, side: float) -> PanelContainer:
-	var badge := PanelContainer.new()
-	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	badge.custom_minimum_size = Vector2(side, side)
+func _menu_badge(glyph: String, tint: Color, side: float) -> Control:
+	var badge := UiKit.Badge.new(glyph, tint, side)
 	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(tint, 0.15)
-	sb.border_color = Color(tint, 0.38)
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(int(side * 0.5))
-	sb.anti_aliasing = true
-	badge.add_theme_stylebox_override("panel", sb)
-	var center := CenterContainer.new()
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	badge.add_child(center)
-	center.add_child(UiKit.Glyph.new(glyph, tint, side * 0.56))
 	return badge
 
 
@@ -2171,6 +2172,9 @@ func _build_garage() -> void:
 	content.add_theme_constant_override("separation", 12)
 	garage.add_child(content)
 	garage.resized.connect(_fit_garage_width.bind(content))
+	# Wrapped labels settle after the container's width changes. Fit again
+	# using their new minimum height, including when the garage is hidden.
+	content.minimum_size_changed.connect(_fit_garage_width.bind(content), CONNECT_DEFERRED)
 	_fit_garage_width(content)
 
 	_build_garage_header(content)
@@ -2203,8 +2207,13 @@ func _fit_garage_width(content: VBoxContainer) -> void:
 		gaps += 1
 		if child != g_stage and (child as Control).visible:
 			others += (child as Control).get_combined_minimum_size().y
-	var spare := content.size.y - others - GARAGE_STAGE_HEIGHT
-	content.add_theme_constant_override("separation", int(clampf(spare / maxf(1.0, gaps), 12.0, 28.0)))
+	# Read the available screen height, not content.size: a stale wrapped-label
+	# minimum can temporarily force the container far beyond the screen.
+	var available := maxf(0.0, garage.size.y - 40.0) / ui_scale
+	var spare := available - others - GARAGE_STAGE_HEIGHT
+	var separation := int(clampf(spare / maxf(1.0, gaps), 12.0, 28.0))
+	content.add_theme_constant_override("separation", separation)
+	g_stage.custom_minimum_size.y = clampf(available - others - gaps * separation, 240.0, GARAGE_STAGE_HEIGHT)
 
 
 func _garage_label(text: String, font_size: int, tint := GarageSkin.INK, bold := false) -> Label:
@@ -2262,7 +2271,7 @@ func _build_garage_header(content: Control) -> void:
 func _build_garage_preview(content: Control) -> void:
 	g_stage = CarStage.new()
 	g_stage.custom_minimum_size.y = 420
-	g_stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	g_stage.size_flags_vertical = Control.SIZE_FILL
 	content.add_child(g_stage)
 
 	var heading := HBoxContainer.new()
@@ -2306,7 +2315,14 @@ func _build_garage_preview(content: Control) -> void:
 	controls.add_child(hint_center)
 	var hint_plate := _garage_panel(_garage_skin.flat(Color("#121623bc"), Color.TRANSPARENT, 20), 16, 5)
 	hint_center.add_child(hint_plate)
-	hint_plate.add_child(_garage_label("↔  Потяни влево или вправо", 22))
+	var hint_row := HBoxContainer.new()
+	hint_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint_row.add_theme_constant_override("separation", 10)
+	hint_plate.add_child(hint_row)
+	var swipe := UiKit.Glyph.new("swipe", GarageSkin.INK, 26)
+	swipe.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hint_row.add_child(swipe)
+	hint_row.add_child(_garage_label("Потяни влево или вправо", 22))
 	controls.add_child(_garage_arrow(1))
 
 
@@ -2981,7 +2997,7 @@ func _update_settings_ui() -> void:
 			"buttons":
 				ctrl_desc.text = "Два быстрых нажатия на одну стрелку — две полосы. Тормоз и нитро на отдельных кнопках."
 			"swipe":
-				ctrl_desc.text = "Два быстрых свайпа вбок — две полосы. Вниз — тормоз, дважды вверх — полное нитро."
+				ctrl_desc.text = "Удерживай свайп вбок для перестроения через полосы. Вниз — тормоз; веди вбок, не отпуская, чтобы повернуть на тормозах. Дважды вверх — полное нитро."
 
 
 func _on_sfx_toggled(v: bool) -> void:
@@ -3271,10 +3287,11 @@ func _update_gfx_settings_ui() -> void:
 			gfx_desc.text = "Всё на максимум. Для флагманов."
 
 
-# --- how to play ------------------------------------------------------------
+# --- about the game ---------------------------------------------------------
 
 func _build_how() -> void:
 	how = Control.new()
+	how.name = "AboutScreen"
 	_full(how)
 	how.visible = false
 	how.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -3286,41 +3303,52 @@ func _build_how() -> void:
 	_full(dim)
 	how.add_child(dim)
 
-	var center := CenterContainer.new()
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_full(center)
-	how.add_child(center)
-
-	var card := _card(640)
-	center.add_child(card)
+	var margins := MarginContainer.new()
+	margins.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_full(margins)
+	for side in ["left", "right"]:
+		margins.add_theme_constant_override("margin_" + side, 36)
+	for side in ["top", "bottom"]:
+		margins.add_theme_constant_override("margin_" + side, 30)
+	how.add_child(margins)
+	var card := _card(0)
+	margins.add_child(card)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 10)
 	card.add_child(vb)
 
-	vb.add_child(_label("КАК ИГРАТЬ", 40, ink, font_num, HORIZONTAL_ALIGNMENT_CENTER))
-	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0, 4)
-	vb.add_child(gap)
-
-	var items := [
-		["РОГАТКА (СЛИПСТРИМ)", "Держись за машиной впереди — шкала зарядится вокруг авто. Резко перестройся, чтобы выстрелить вперёд, получить очки и нитро!"],
-		["НИТРО И ХРОНО-ЩИТ", "Нажатие кнопки нитро или свайп вверх тратит один заряд. Повтори жест быстро, чтобы потратить весь запас и продлить ускорение. При аварии 3 заряда позволяют перемотать время."],
-		["УПРАВЛЕНИЕ И ТОРМОЗ", "Две зоны, кнопки или свайпы (выбор в настройках). Два быстрых поворота в одну сторону переводят машину через две полосы. Тормоз сбрасывает скорость, но колодки греются. На мокрой дороге и в лужах тормозной путь длиннее, а глубокая лужа на скорости ненадолго уводит машину в аквапланирование."],
-		["ДОРОЖНЫЕ РАБОТЫ", "Знак у обочины предупреждает заранее: перестройся. Стрелки и конусы можно сбить — это очки, но машина чуть теряет скорость. Ограждение со знаком STOP — авария."],
-		["9 СПОСОБНОСТЕЙ МАШИН", "У каждой машины в гараже своя фишка: таран на нитро, магнит монет, 4-й баллон, рекуперация тормоза и гипердрайв."],
-		["ВЫЗОВ ДРУГА И ВЫЗОВ ДНЯ", "Скопируй код после финиша и отправь другу в мессенджер — он сможет проехать с твоим живым призраком по той же трассе!"],
-	]
-	for it in items:
-		vb.add_child(_label(it[0], 19, accent, font_bold))
-		var body := _label(it[1], 22, Color(0.86, 0.88, 0.89), font_ui)
+	vb.add_theme_constant_override("separation", 16)
+	vb.add_child(_label("О НАС", 40, ink, font_num, HORIZONTAL_ALIGNMENT_CENTER))
+	vb.add_child(_label("SLIPSTREAM · v" + version, 24, amber, font_bold, HORIZONTAL_ALIGNMENT_CENTER))
+	var description := _label("Аркадные гонки в потоке: девять машин со своими способностями, меняющаяся погода и вызовы друзьям. Исходный код и новости проекта — на GitHub, игра для Android — в RuStore.", 22, ink, font_ui)
+	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(description)
+	var links := HBoxContainer.new()
+	links.add_theme_constant_override("separation", 12)
+	vb.add_child(links)
+	for link in [["GitHub", GITHUB_URL], ["RuStore", RUSTORE_URL]]:
+		var button := _button(link[0])
+		button.name = link[0] + "Link"
+		button.tooltip_text = link[1]
+		button.custom_minimum_size.y = 76
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(_open_project_link.bind(link[1]))
+		links.add_child(button)
+	vb.add_child(_divider())
+	vb.add_child(_label("ЧТО НОВОГО В " + version, 23, accent, font_bold))
+	var scroll := ScrollContainer.new()
+	scroll.name = "UpdateNotes"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(scroll)
+	var notes := VBoxContainer.new()
+	notes.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	notes.add_theme_constant_override("separation", 18)
+	scroll.add_child(notes)
+	for note: String in UPDATE_NOTES:
+		var body := _label("•  " + note, 22, Color(0.86, 0.88, 0.89), font_ui)
 		body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		body.custom_minimum_size = Vector2(0, 52)
-		vb.add_child(body)
-
-	var gap2 := Control.new()
-	gap2.custom_minimum_size = Vector2(0, 4)
-	vb.add_child(gap2)
+		notes.add_child(body)
 
 	var tut_btn := _button("ПРОЙТИ ОБУЧЕНИЕ", false)
 	tut_btn.custom_minimum_size = Vector2(0, 76)
@@ -3330,10 +3358,15 @@ func _build_how() -> void:
 	)
 	vb.add_child(tut_btn)
 
-	var ok := _button("ПОНЯТНО", true)
+	var ok := _button("НАЗАД", true)
+	ok.name = "AboutBack"
 	ok.custom_minimum_size = Vector2(0, 84)
 	ok.pressed.connect(_hide_how)
 	vb.add_child(ok)
+
+
+func _open_project_link(url: String) -> void:
+	OS.shell_open(url)
 
 
 # --- pause ------------------------------------------------------------------

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101319">
+  <meta name="description" content="Четыре версии гаража Slipstream на одной странице.">
+  <title>Гараж · Slipstream</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="cars.js"></script>
+  <script defer src="scenes.js"></script>
+  <script defer src="garage.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><i aria-hidden="true"></i>SLIPSTREAM</div>
+      <button class="portrait-toggle" id="portrait-toggle" aria-pressed="false">Портретный режим</button>
+    </div>
+  </header>
+  <main class="shell" id="shell">
+    <div class="heading">
+      <h1>Гараж</h1>
+      <div class="wallet" id="wallet" title="Монеты в прототипе"><i class="coin" aria-hidden="true"></i><span id="coins"></span></div>
+    </div>
+    <nav class="variants" aria-label="Варианты гаража">
+      <button data-layout="current" aria-pressed="false">Исходный</button>
+      <button data-layout="carousel" aria-pressed="true">Карусель</button>
+      <button data-layout="list" aria-pressed="false">Столбик</button>
+      <button data-layout="showcase" aria-pressed="false">Витрина</button>
+    </nav>
+
+    <section class="reference" id="reference" hidden aria-label="Исходный экран гаража">
+      <img src="assets/current-garage.png" alt="Скриншот действующего гаража Slipstream с HATCH, сеткой из девяти названий и кнопками ракурсов">
+      <p>Снимок гаража из игры, 0.7.5</p>
+    </section>
+
+    <div class="garage" id="garage" data-layout="carousel">
+      <section class="preview" aria-label="Предпросмотр машины">
+        <canvas id="room" class="room" aria-hidden="true"></canvas>
+        <div class="preview-header">
+          <div>
+            <p id="car-class" class="car-class"></p>
+            <h2 id="car-name"></h2>
+          </div>
+          <span id="counter" class="counter"></span>
+        </div>
+        <div class="orbit" id="orbit" tabindex="0" role="group" aria-label="Осмотр машины. Потяните влево или вправо, либо используйте стрелки клавиатуры.">
+          <div class="contact-shadow"></div>
+          <canvas id="model" width="448" height="308" aria-hidden="true"></canvas>
+        </div>
+        <div class="preview-controls">
+          <button class="square" id="previous" type="button" aria-label="Предыдущая машина"><i class="chevron left" aria-hidden="true"></i></button>
+          <span><i class="orbit-icon" aria-hidden="true">↔</i> <span class="orbit-copy">Потяни влево или вправо</span></span>
+          <button class="square" id="next" type="button" aria-label="Следующая машина"><i class="chevron" aria-hidden="true"></i></button>
+        </div>
+      </section>
+
+      <section class="picker" id="picker" aria-label="Выбор машины">
+        <div class="picker-heading"><h2>Машины</h2><span id="owned-count"></span></div>
+        <div class="roster" id="roster"></div>
+        <button class="catalog-button" id="catalog-button" aria-haspopup="dialog" aria-controls="catalog"><i class="grid-icon" aria-hidden="true"></i> Все машины <span>9</span></button>
+      </section>
+
+      <section class="details" aria-label="Характеристики и способность">
+        <div class="stats">
+          <h2>Характеристики</h2>
+          <div id="stats"></div>
+        </div>
+        <button class="perk" id="perk">
+          <span class="perk-copy"><span class="perk-label">Способность · демо</span><strong id="perk-name"></strong><span id="perk-desc"></span></span>
+          <span class="play-icon" aria-hidden="true"></span>
+        </button>
+        <div class="actions">
+          <div class="availability">
+            <span id="availability"></span>
+            <span id="price" hidden><i class="coin" aria-hidden="true"></i><strong id="price-value"></strong><span class="sr"> монет</span></span>
+          </div>
+          <button class="primary" id="action"></button>
+        </div>
+      </section>
+    </div>
+
+    <footer class="foot" id="foot">
+      <span>Тестовые покупки</span>
+      <button id="reset">Сбросить покупки</button>
+    </footer>
+  </main>
+
+  <dialog id="catalog" aria-labelledby="catalog-title">
+    <div class="dialog-header"><h2 id="catalog-title">Все машины</h2><button class="square close" data-close aria-label="Закрыть">×</button></div>
+    <div class="catalog-grid" id="catalog-grid"></div>
+  </dialog>
+
+  <dialog id="ability" aria-labelledby="ability-title">
+    <div class="dialog-header"><h2 id="ability-title"></h2><button class="square close" data-close aria-label="Закрыть">×</button></div>
+    <canvas id="demo-canvas" width="480" height="296" aria-label="Анимация способности"></canvas>
+    <progress id="demo-progress" max="1" value="0" aria-label="Ход демонстрации"></progress>
+    <p id="ability-description"></p>
+    <button class="secondary" id="replay">Повторить демо</button>
+  </dialog>
+
+  <dialog id="drive" aria-labelledby="drive-title">
+    <div class="dialog-header"><h2 id="drive-title"></h2><button class="square close" data-close aria-label="Закрыть">×</button></div>
+    <p>В игре отсюда начался бы заезд.</p>
+    <button class="secondary" data-close>Вернуться в гараж</button>
+  </dialog>
+
+  <span id="announce" class="sr" role="status"></span>
+</body>
+</html>
+

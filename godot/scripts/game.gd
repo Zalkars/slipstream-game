@@ -288,6 +288,10 @@ var swipe_start := Vector2.ZERO
 var swipe_used := true
 var _swipe_touch_id := -1
 var _swipe_mouse_down := false
+var _swipe_braking := false
+var _swipe_steering := false
+var _swipe_side := 0
+var _swipe_repeat := 0.0
 
 var grass_tex: ImageTexture
 var glow_tex: ImageTexture
@@ -1194,6 +1198,10 @@ func reset_swipe() -> void:
 	var held_swipe := _swipe_touch_id != -1 or _swipe_mouse_down
 	_swipe_touch_id = -1
 	_swipe_mouse_down = false
+	_swipe_braking = false
+	_swipe_steering = false
+	_swipe_side = 0
+	_swipe_repeat = 0.0
 	swipe_used = true
 	swipe_start = Vector2.ZERO
 	if held_swipe:
@@ -1215,7 +1223,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_try_swipe(event.position)
 			reset_swipe()
 	elif event is InputEventScreenDrag:
-		if event.index == _swipe_touch_id and not swipe_used:
+		if event.index == _swipe_touch_id:
 			_try_swipe(event.position)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if Input.emulate_touch_from_mouse or event.device == InputEvent.DEVICE_ID_EMULATION:
@@ -1229,7 +1237,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if not swipe_used:
 				_try_swipe(event.position)
 			reset_swipe()
-	elif event is InputEventMouseMotion and _swipe_mouse_down and not swipe_used:
+	elif event is InputEventMouseMotion and _swipe_mouse_down:
 		_try_swipe(event.position)
 
 
@@ -1237,16 +1245,48 @@ func _try_swipe(pos: Vector2) -> void:
 	var d := pos - swipe_start
 	var abs_x := absf(d.x)
 	var abs_y := absf(d.y)
+	if swipe_used:
+		# Downward braking stays latched until release. Steering has its own
+		# horizontal origin, so an L-shaped gesture can turn on the brakes.
+		if _swipe_braking or _swipe_steering:
+			if abs_x < 14.0:
+				_swipe_side = 0
+			elif abs_x >= 30.0:
+				_set_swipe_side(1 if d.x > 0.0 else -1)
+		return
 	if abs_x >= 30.0 and abs_x > abs_y * 1.1:
 		swipe_used = true
-		move_lane(1 if d.x > 0.0 else -1)
+		_set_swipe_side(1 if d.x > 0.0 else -1)
 	elif abs_y >= 44.0 and abs_y > abs_x * 1.1:
 		swipe_used = true
 		if d.y > 0.0:
+			_swipe_braking = true
+			swipe_start = pos
 			set_braking(true)
 		else:
 			if tap_nitro(physics_version >= ChallengeCodec.SMOOTH_STEERING_VERSION):
 				Sfx.boost_burst()
+
+
+func _set_swipe_side(side: int) -> void:
+	if side == _swipe_side:
+		return
+	_swipe_side = side
+	_swipe_steering = true
+	_swipe_repeat = 0.28
+	move_lane(side)
+
+
+func _update_swipe_hold(delta: float) -> void:
+	if not running or paused or crashed or control_mode != "swipe":
+		reset_swipe()
+		return
+	if _swipe_side == 0:
+		return
+	_swipe_repeat -= delta
+	if _swipe_repeat <= 0.0:
+		move_lane(_swipe_side)
+		_swipe_repeat += 0.18
 
 
 func spawn_tutorial_car(target_lane: int) -> void:
@@ -1280,6 +1320,7 @@ var _ch_hud_dirty := false
 var _ch_hud_last: Dictionary = {}
 
 func _process(delta: float) -> void:
+	_update_swipe_hold(minf(delta, 0.05))
 	_advance_simulation(minf(delta, 0.05))
 	# The fixed simulation can run twice per displayed frame; the HUD is text
 	# and styling, so it is rebuilt once per frame with the latest values.

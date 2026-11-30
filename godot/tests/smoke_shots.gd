@@ -4,6 +4,8 @@ extends Node
 #   godot --path godot --fixed-fps 60 res://tests/SmokeShots.tscn -- --preset=3 --tod=0.2
 # A hard stop from top speed while a faster car in the next lane drives
 # through the cloud, then the plume lingers after the pedal is released.
+# --through=1: the player steps aside and two cars behind drive straight
+# through the plume (flow around the sides and over the roof).
 
 var game: Game
 
@@ -63,10 +65,37 @@ func run() -> void:
 	game.set_braking(true)
 	game._rear_spawn_t = 9999.0
 	var shots := {12: "0_bite", 45: "1_brake", 90: "2_pass", 150: "3_hold", 240: "4_release", 360: "5_linger", 480: "6_late"}
+	var through := arg("through", "0") == "1"
+	if through:
+		# Traffic behind the player drives straight through the plume: two
+		# cars in the lanes the cloud covers, after the player moves aside.
+		game.cars.clear()
+		shots = {100: "t0_cloud", 150: "t1_enter", 165: "t2_nose", 180: "t3_mid", 195: "t4_roof", 215: "t5_exit", 240: "t6_wake", 280: "t7_after"}
 	var t0 := Time.get_ticks_usec()
 	for frame in range(481):
 		if frame == 170:
 			game.set_braking(false)
+		if through and frame == 110:
+			game.move_lane(1 if game.lane < 2 else -1)
+		if through and frame == 120:
+			# Aim each car at one of the two plumes so the cloud hits the nose
+			# head-on (the worst case for a puff being shoved ahead).
+			var mid := 0.0
+			for m: Dictionary in game.contact_fx.smoke:
+				mid += Vector2(m.p).x / game.contact_fx.smoke.size()
+			var plumes := [Vector2.ZERO, Vector2.ZERO]
+			for m: Dictionary in game.contact_fx.smoke:
+				plumes[0 if Vector2(m.p).x > mid else 1] += Vector2(Vector2(m.p).x, 1.0)
+			for k in range(2):
+				var px: float = plumes[k].x / maxf(1.0, plumes[k].y)
+				var l := 0
+				for lane_index in range(4):
+					if absf(game._lane_x(lane_index) - px) < absf(game._lane_x(l) - px):
+						l = lane_index
+				game.cars.append({"x": px, "y": game.player_y + 760.0 + k * 170.0,
+					"w": game.car_w, "h": game.car_h, "lane": l, "kind": 0, "silhouette": "sedan" if k == 0 else "suv",
+					"color": Color(0.08, 0.08, 0.09) if k == 0 else Color(0.92, 0.89, 0.82),
+					"rel": 0.9, "cur_speed": game.top_speed * 0.9, "braking": false})
 		game.brake_heat = 0.0
 		game.spawn_t = 9999.0
 		game._rear_spawn_t = 9999.0

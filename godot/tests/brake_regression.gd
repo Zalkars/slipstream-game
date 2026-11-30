@@ -65,7 +65,7 @@ func run() -> void:
 			check(is_equal_approx(game.player_x, game._lane_x(game.lane)), "Brake settling never steers the collision path")
 			check(game.shake == 0.0, "Braking adds no camera shake")
 		check(deposited > 5.0, "A hard bite leaves a visible short mark")
-		check(last_mark > 0.15 and last_mark < 0.32, "Holding the pedal ends rubber deposition after the initial bite")
+		check(last_mark > 0.26 and last_mark < 0.40, "The longer initial trace still ends while the pedal remains held")
 		check(peak_yaw > 0.002 and peak_yaw <= 0.012, "Brake yaw is visible but less than 0.7 degrees")
 		check(peak_motion > 0.001 and peak_motion < 0.019, "Load transfer stays below two percent of the car size")
 		check(absf(game.brake_response.yaw) < 0.0001, "Body yaw settles while the brake remains held")
@@ -119,7 +119,7 @@ func run() -> void:
 
 func shots(game: Game) -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
-	for wet in [0.0, 1.0]:
+	for wet in [0.0, 0.6, 1.0]:
 		for mode in [true, false]:
 			game.use_3d_cars = mode
 			prepare(game, 1100.0, wet)
@@ -137,7 +137,8 @@ func shots(game: Game) -> void:
 				await get_tree().process_frame
 				await RenderingServer.frame_post_draw
 				if frame in [5, 18, 45]:
-					var path := "res://shots/braking_%s_%s_%02d.png" % ["3d" if mode else "2d", "wet" if wet > 0.0 else "dry", frame]
+					var surface := "wet" if wet == 1.0 else ("after_rain" if wet > 0.0 else "dry")
+					var path := "res://shots/braking_%s_%s_%02d.png" % ["3d" if mode else "2d", surface, frame]
 					get_viewport().get_texture().get_image().save_png(ProjectSettings.globalize_path(path))
 					print("[brakes] ", path)
 					if frame == 45 and wet == 0.0 and mode:

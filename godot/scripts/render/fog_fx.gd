@@ -101,6 +101,36 @@ void fragment() {
 }
 """
 
+# Street halos are local quads in the same low-resolution fog buffer. They
+# must not compete with nearby headlights for the full-screen shader budget.
+const STREET_FOG_SHADER := """
+shader_type canvas_item;
+render_mode unshaded, blend_premul_alpha;
+uniform sampler2D noise : repeat_enable, filter_linear;
+uniform vec2 buffer_scale = vec2(0.5);
+uniform float density = 0.0;
+uniform float scroll = 0.0;
+uniform float time = 0.0;
+uniform vec2 wind = vec2(0.0);
+varying vec2 world;
+varying vec3 energy;
+
+void vertex() {
+	world = VERTEX / buffer_scale;
+	energy = COLOR.rgb;
+}
+
+void fragment() {
+	float r = length((UV - vec2(0.5)) * 3.2);
+	float halo = (1.0 - smoothstep(0.8, 1.6, r)) / (1.0 + r * r * 6.0);
+	vec2 p = vec2(world.x, world.y - scroll) / 900.0 + wind * time * 0.010;
+	float wisps = smoothstep(0.25, 0.85, texture(noise, p).r);
+	vec3 light = energy * halo * clamp(density * (0.6 + wisps), 0.0, 1.2) * 0.55;
+	// Add in-scattering without changing the fog's opacity.
+	COLOR = vec4(light, 0.0);
+}
+"""
+
 var game  # Game
 var stack  # RenderStack
 var params: Dictionary = {}
@@ -114,6 +144,9 @@ var _time := 0.0
 var _pos := PackedVector4Array()
 var _col := PackedVector4Array()
 var _lamp := PackedVector2Array()
+var _street_halos: DrawLayer
+var _street_mat: ShaderMaterial
+var _street_sources: Array[Dictionary] = []
 
 static var _noise_tex: ImageTexture
 
@@ -146,6 +179,14 @@ func setup(p_game, p_stack) -> void:
 	premul.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
 	view.material = premul
 	view.visible = false
+	_street_mat = ShaderMaterial.new()
+	var street_shader := Shader.new()
+	street_shader.code = STREET_FOG_SHADER
+	_street_mat.shader = street_shader
+	_street_mat.set_shader_parameter("noise", _noise_tex)
+	_street_halos = DrawLayer.new("StreetFogHalos", 0, _paint_street_halos)
+	_street_halos.material = _street_mat
+	vp.add_child(_street_halos)
 	# Fog sits under bloom (lamps glow through it) and under the screen drops.
 	stack.overlay.add_child(view)
 	stack.overlay.move_child(view, 0)
@@ -192,6 +233,7 @@ func _resize() -> void:
 	view.position = Vector2.ZERO
 	view.size = _screen
 	mat.set_shader_parameter("screen", _screen)
+	_street_mat.set_shader_parameter("buffer_scale", Vector2(size) / _screen)
 
 
 static func _make_noise() -> void:
@@ -242,6 +284,7 @@ func frame(dt: float) -> void:
 	_time += dt
 	var dens := density_now()
 	var on := dens > 0.015
+	_street_sources.clear()
 	view.visible = on
 	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS if on else SubViewport.UPDATE_DISABLED
 	if not on:
@@ -257,6 +300,10 @@ func frame(dt: float) -> void:
 	var warm := clampf((amb.r - amb.b) * 1.5, 0.0, 0.4) * (1.0 - night)
 	pale = pale.lerp(Color(0.95, 0.82, 0.66), warm)
 	mat.set_shader_parameter("density", dens)
+	_street_mat.set_shader_parameter("density", dens)
+	_street_mat.set_shader_parameter("scroll", float(g.scroll))
+	_street_mat.set_shader_parameter("time", _time)
+	_street_mat.set_shader_parameter("wind", Vector2(float(g.rain_vx) / 600.0 - float(g.wind) * 0.4, 0.15))
 	mat.set_shader_parameter("scroll", float(g.scroll))
 	mat.set_shader_parameter("wind", Vector2(float(g.rain_vx) / 600.0 - float(g.wind) * 0.4, 0.15))
 	mat.set_shader_parameter("time", _time)
@@ -268,10 +315,16 @@ func frame(dt: float) -> void:
 	var n := 0
 	var maxl := int(params.get("fog_lights", 4))
 	if lit != null:
+		for i in range(lit.count):
+			var source: Dictionary = lit.sources[i]
+			if int(source.kind) == Lighting.STREET:
+				_street_sources.append(source)
 		for oi in range(lit._req_count):
 			if n >= maxl:
 				break
 			var r: Dictionary = lit._requests[lit._order[oi]] if oi < lit._order.size() else lit._requests[oi]
+			if int(r.kind) == 2:
+				continue # All street lamps scatter in the local halo pass.
 			var c: Color = r.col
 			var e := float(r.energy)
 			var p: Vector2 = r.pos
@@ -285,5 +338,20 @@ func frame(dt: float) -> void:
 	mat.set_shader_parameter("l_pos", _pos)
 	mat.set_shader_parameter("l_col", _col)
 	mat.set_shader_parameter("l_lamp", _lamp)
+	_street_halos.queue_redraw()
 	view.position = Vector2.ZERO
+
+
+func _paint_street_halos(ci: CanvasItem) -> void:
+	var buffer_scale := Vector2(vp.size) / _screen
+	for source: Dictionary in _street_sources:
+		var p: Vector2 = source.pos
+		var radius := float(source.radius) * 0.88
+		if p.y + radius < 0.0 or p.y - radius > _screen.y:
+			continue
+		var tint: Color = source.col * (float(source.energy) * 1.45)
+		tint.a = 1.0
+		# The shader supplies the radial falloff; the texture provides quad UVs.
+		ci.draw_texture_rect(_noise_tex, Rect2((p - Vector2.ONE * radius) * buffer_scale,
+			Vector2.ONE * radius * 2.0 * buffer_scale), false, tint)
 

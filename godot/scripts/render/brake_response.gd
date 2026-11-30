@@ -3,7 +3,7 @@ extends RefCounted
 
 # Cosmetic load transfer, driven by measured deceleration in simulation time.
 # No random impulses, camera shake or changes to the steering/collision path.
-const MARK_TIME := 0.26
+const MARK_TIME := 0.34
 const REARM_TIME := 0.22
 var age := 10.0
 var bite := 0.0

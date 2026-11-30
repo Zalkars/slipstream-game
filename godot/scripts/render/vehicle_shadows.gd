@@ -83,9 +83,12 @@ func profile(silhouette: String) -> Array:
 	var axles := [-float(spec.wb) * 0.47, float(spec.wb) * 0.47]
 	if silhouette == "truck":
 		axles = [-0.313, 0.225, 0.363]
+	# The wheel face sits inside the body width (CarModel3D._wheel).
+	# Putting its centre at the outer face produced six false tabs.
+	var tyre_x := (float(spec.W) * 0.5 - 0.020 - float(spec.ww) * 0.5) / width * 0.94
 	for axle: float in axles:
 		for side in [-1.0, 1.0]:
-			parts.append([Vector4(side * 0.443, axle, float(spec.ww) / width * 0.47,
+			parts.append([Vector4(side * tyre_x, axle, float(spec.ww) / width * 0.47,
 				float(spec.wr) / float(spec.L) * 0.94), Vector4(0.0, float(spec.wr) * 1.8, 0.035, 1.0)])
 	for side in [-1.0, 1.0]:
 		parts.append([Vector4(side * 0.482, -0.20, 0.045, 0.018), Vector4(belt * 0.92, belt * 1.10, 0.025, 1.0)])
@@ -171,6 +174,8 @@ func _submit(car: Dictionary, center: Vector2, box: Vector2, angle: float, index
 	mat.set_shader_parameter("parts", spans)
 	mat.set_shader_parameter("part_count", part_count)
 	mat.set_shader_parameter("box", box)
+	var tyre: Vector4 = parts[1 if sil == "bus" else 2][0]
+	mat.set_shader_parameter("tyre_contact", Vector3(absf(tyre.x) * box.x, tyre.z * box.x, tyre.w * box.y))
 	mat.set_shader_parameter("axles", Vector3(-float(spec.get("wb", 0.6)) * box.y * 0.47,
 		float(spec.get("wb", 0.6)) * box.y * 0.47, 0.0) if sil != "truck" else Vector3(-0.313, 0.225, 0.363) * box.y)
 	mat.set_shader_parameter("third_axle", sil == "truck")

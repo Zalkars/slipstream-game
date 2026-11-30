@@ -81,9 +81,11 @@ func run() -> void:
 		check(absf(count - counts[1]) <= maxf(4.0, counts[1] * 0.08), "Emission density stays consistent across display rates")
 	for wet in [0.4, 1.0]:
 		prepare(game, wet)
+		game.rain_amount = 0.5
 		for i in range(30):
 			step(game, 1.0 / 60.0)
-		check(game.contact_fx.smoke.is_empty(), "Wet tyres do not generate dry rubber smoke")
+		check(game.contact_fx.smoke.is_empty(), "Falling rain suppresses rubber smoke")
+	check_after_rain(game)
 	prepare(game, 0.0, 180.0)
 	for i in range(30):
 		step(game, 1.0 / 60.0)
@@ -110,6 +112,38 @@ func run() -> void:
 	await get_tree().process_frame
 	print("[smoke] emission, lifetime, flow, pause, wet/gentle braking, rewind, RNG, presets and lighting: ", "PASS" if failures == 0 else "FAIL")
 	get_tree().quit(1 if failures else 0)
+
+
+func check_after_rain(game: Game) -> void:
+	var fx := game.contact_fx
+	# Identical wheel slip isolates the visual density from wet-road physics.
+	for fps in [30, 60, 120, 144]:
+		var masses: Array[float] = []
+		for wet in [0.0, 0.4, 1.0]:
+			prepare(game, wet)
+			for i in range(roundi(fps * 0.3)):
+				fx._emit_brake_smoke(1.0 / fps, 1100.0, 3200.0)
+			var mass := 0.0
+			for puff: Dictionary in fx.smoke:
+				mass += float(puff.mass)
+			check(mass > 0.0, "Hard braking produces visible smoke after rain")
+			masses.append(mass)
+		for mass in masses.slice(1):
+			check(is_equal_approx(mass / masses[0], 0.20), "Damp-road cloud has 20% of dry smoke mass at every FPS")
+	prepare(game, 0.6)
+	for i in range(36):
+		step(game, 1.0 / 60.0)
+	check(not fx.smoke.is_empty(), "A real stop on drying asphalt emits a light cloud")
+	prepare(game, 0.6)
+	game.puddle_depth = 0.5
+	fx._emit_brake_smoke(1.0 / 60.0, 1100.0, 3200.0)
+	check(fx.smoke.is_empty(), "Standing water keeps tyre smoke suppressed")
+	var previous := 0.0
+	for wet in [1.0, 0.6, 0.3, 0.2, 0.1, 0.0]:
+		var density := ContactFx.brake_smoke_density(wet, 0.0, 0.0)
+		check(density >= previous and density >= 0.20 and density <= 1.0,
+			"Smoke density recovers smoothly as the road dries")
+		previous = density
 
 
 func particle(at: Vector2, scroll: float, v := Vector2.ZERO) -> Dictionary:
@@ -143,8 +177,62 @@ func check_flow(game: Game) -> void:
 		fx._advance_smoke(1.0 / 60.0, scroll)
 	check(float(fx.smoke[0].v.x) > 25.0 and float(fx.smoke[0].v.x) > -float(fx.smoke[0].v.y),
 		"A car parts the cloud sideways ahead of its nose")
+	check_pass_through(fx, renderer, scroll)
 	fx.smoke.clear()
 	renderer.obstacles.clear()
+
+
+# A car drives straight through resting smoke: the cloud must open around its
+# flanks and stream over its roof, never be shoved ahead of the nose as a puff.
+func check_pass_through(fx: ContactFx, renderer, scroll: float) -> void:
+	var half := Vector2(35, 75)
+	var speed := 1000.0
+	var starts: Array[Vector2] = []
+	fx.smoke = []
+	for row in range(6):
+		for col in range(5):
+			var at := Vector2(300.0 + (col - 2) * 14.0, 300.0 - row * 30.0)
+			starts.append(at)
+			fx.smoke.append(particle(at, scroll))
+	var body := {"p": Vector2(300, 600), "half": half, "angle": 0.0, "v": Vector2(0.0, -speed), "speed": speed}
+	renderer.obstacles = [body]
+	var max_lift := 0.0
+	var max_shove := 0.0
+	var over_roof := 0
+	for i in range(60):
+		body.p = Vector2(body.p) + Vector2(body.v) / 60.0
+		fx._advance_smoke(1.0 / 60.0, scroll)
+		for k in range(fx.smoke.size()):
+			var m: Dictionary = fx.smoke[k]
+			var at := Vector2(m.road_p) + Vector2(0.0, scroll)
+			var local := at - Vector2(body.p)
+			max_lift = maxf(max_lift, float(m.h))
+			if float(m.h) >= ContactFx.SMOKE_ROOF and absf(local.x) < half.x and absf(local.y) < half.y:
+				over_roof += 1
+			if local.y < -half.y:
+				max_shove = maxf(max_shove, starts[k].y - at.y)
+	check(over_roof > 0 and max_lift >= ContactFx.SMOKE_ROOF, "Centre-line smoke rides over the roof")
+	check(max_shove < 70.0, "No puff is shoved ahead of the nose (%.0f px)" % max_shove)
+	var spread_left := 0
+	var spread_right := 0
+	var landed := true
+	for k in range(fx.smoke.size()):
+		var m: Dictionary = fx.smoke[k]
+		var at := Vector2(m.road_p) + Vector2(0.0, scroll)
+		if starts[k].x < 285.0 and at.x < starts[k].x - 10.0:
+			spread_left += 1
+		if starts[k].x > 315.0 and at.x > starts[k].x + 10.0:
+			spread_right += 1
+		landed = landed and float(m.h) < ContactFx.SMOKE_ROOF
+		# The car covers 1000 px; its wake may drag smoke a fifth of that.
+		check(absf(at.y - starts[k].y) < 200.0, "Smoke is not carried along with the passing car (%s -> %s)" % [starts[k], at])
+	check(spread_left >= 3 and spread_right >= 3, "The cloud opens around both flanks")
+	for i in range(30):
+		fx._advance_smoke(1.0 / 60.0, scroll)
+	landed = true
+	for m: Dictionary in fx.smoke:
+		landed = landed and float(m.h) <= 0.0
+	check(landed, "Smoke settles back to the road once the car has passed")
 
 
 func luminance(image: Image) -> float:
@@ -207,6 +295,20 @@ func check_volume_lighting(game: Game) -> void:
 	var occluded := viewport.get_texture().get_image()
 	check(occluded.get_pixel(96, 96).a < 0.01 and occluded.get_pixel(60, 96).a > 0.3,
 		"A car body hides the smoke beneath it while the cloud around it stays")
+	for puff: Dictionary in cloud:
+		puff["h"] = 1.0
+	renderer.sync(cloud)
+	mat.set_shader_parameter("ambient_colour", Vector3(0.08, 0.08, 0.10))
+	mat.set_shader_parameter("sun_strength", 0.0)
+	mat.set_shader_parameter("light_count", 0)
+	mat.set_shader_parameter("car_boxes", boxes)
+	mat.set_shader_parameter("car_angles", angles)
+	mat.set_shader_parameter("car_count", 1)
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var over_roof := viewport.get_texture().get_image()
+	check(over_roof.get_pixel(96, 96).a > 0.25 and over_roof.get_pixel(96, 96).a < occluded.get_pixel(60, 96).a,
+		"Smoke riding over a roof stays visible on top of the body, a little thinner")
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
 	sunlit.save_png(ProjectSettings.globalize_path("res://shots/smoke_volume_sun.png"))
 	headlights.save_png(ProjectSettings.globalize_path("res://shots/smoke_volume_headlights.png"))

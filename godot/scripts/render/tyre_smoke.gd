@@ -6,7 +6,8 @@ extends Node2D
 # composite pass over the cloud's bounding box turns the summed field into
 # lit volume: billow detail anchored to the road, sun self-shadowing, gradient
 # shading, ambient occlusion, lamp scattering, a cast shadow, and occlusion by
-# the car bodies. Nothing renders while there is no smoke.
+# the car bodies, except for smoke riding over their roofs. Nothing renders
+# while there is no smoke.
 const COMPOSITE_SHADER := preload("res://scripts/render/tyre_smoke.gdshader")
 const SPLAT_SHADER := preload("res://scripts/render/tyre_smoke_splat.gdshader")
 const DENSITY_RANGE := 8.0
@@ -99,7 +100,7 @@ func _resize() -> void:
 	smoke_material.set_shader_parameter("screen_size", screen)
 
 
-# particles: {p (screen), r, d, youth, seed, rot}
+# particles: {p (screen), r, d, youth, seed, rot, h (height, optional)}
 func sync(particles: Array, time := 0.0) -> void:
 	var count := mini(particles.size(), _capacity)
 	visible = count > 0
@@ -115,7 +116,7 @@ func sync(particles: Array, time := 0.0) -> void:
 		var radius := float(m.r)
 		var pos: Vector2 = m.p
 		splats.multimesh.set_instance_transform_2d(i, Transform2D(float(m.rot), Vector2(radius, radius), 0.0, pos))
-		splats.multimesh.set_instance_custom_data(i, Color(float(m.seed), float(m.d), float(m.youth), 0.0))
+		splats.multimesh.set_instance_custom_data(i, Color(float(m.seed), float(m.d), float(m.youth), float(m.get("h", 0.0))))
 		lo = lo.min(pos - Vector2(radius, radius))
 		hi = hi.max(pos + Vector2(radius, radius))
 	var cast := Vector2(Art.sun.x, Art.sun.y) * 30.0
