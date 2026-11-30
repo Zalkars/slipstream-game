@@ -46,7 +46,20 @@ var _model
 var _cache: Dictionary = {}
 var _pages: Array = []
 var _lit_pages: Array = []  # CanvasTexture(diffuse + normal) per page, or null
-var normal_maps := true
+var _lit_ready := false     # false while a preset switch waits for normal pages
+# Set from the preset by Lighting. Turning it off releases the normal atlases:
+# their only owners were the lighting wrappers, and six pages are 128 MiB.
+var normal_maps := true:
+	set(value):
+		if value == normal_maps:
+			return
+		normal_maps = value
+		_lit_pages.clear()
+		_lit_ready = false
+		# Nothing is requested here: the renderer applies its default preset and
+		# then the chosen one in the same frame, and an eager rebuild would ask
+		# for the normal atlases in between. tick() picks it up on the next
+		# frame, after the real preset is known.
 var _env: Environment
 
 # Atlas pages requested by preload_pages() that nobody has claimed yet. A
@@ -55,20 +68,41 @@ var _env: Environment
 # when the session drew painted 2D cars.
 static var _pending: Array = []
 
+# The six normal atlases are 128 MiB of texture memory and only pay off when
+# the preset lights the cars: Low drops the normal term from the shader. The
+# splash preloads before any scene has read the settings, so the saved preset
+# is read here to keep a Low session from decoding them at all.
+const SAVE_PATH := "user://slipstream.cfg"
+
 # Decodes the atlas pages on the loader threads. The splash calls this as soon
 # as it appears, so mounting the menu only creates the textures instead of
 # paying for 12 x 2048² PNG decodes inside one frame.
-static func preload_pages() -> void:
-	for path: String in atlas_paths():
+static func preload_pages(with_normals := true) -> void:
+	for path: String in atlas_paths(with_normals):
 		_request(path)
 
 
-static func atlas_paths() -> Array:
+static func atlas_paths(with_normals := true) -> Array:
 	var out := [SPRITES_PATH]
 	for i in range(PAGE_COUNT):
 		out.append(COLOR_PAGE % i)
-		out.append(NORMAL_PAGE % i)
+		if with_normals:
+			out.append(NORMAL_PAGE % i)
 	return out
+
+
+# Effective preset of the saved settings, resolved the way Main does it: a
+# fixed choice, or what the first-launch benchmark measured. Not measured yet
+# counts as Medium, which does light the cars.
+static func saved_normal_maps() -> bool:
+	var cf := ConfigFile.new()
+	if cf.load(SAVE_PATH) != OK:
+		return true
+	var level := GfxPresets.level_from_key(str(cf.get_value("display", "gfx", "auto")))
+	if level == GfxPresets.AUTO:
+		var auto := int(cf.get_value("display", "gfx_auto_level", -1))
+		level = auto if auto >= 0 else GfxPresets.MEDIUM
+	return bool(GfxPresets.params(level).get("normal_maps", true))
 
 
 static func _request(path: String) -> void:
@@ -86,9 +120,12 @@ static func _request(path: String) -> void:
 
 
 # True when the entries script and every page can be taken without waiting.
-static func pages_ready() -> bool:
-	for path: String in atlas_paths():
+static func pages_ready(with_normals := true) -> bool:
+	for path: String in atlas_paths(with_normals):
 		if ResourceLoader.has_cached(path):
+			continue
+		if not ResourceLoader.exists(path):
+			# Optional page (a build without normal atlases): nothing to wait for.
 			continue
 		if ResourceLoader.load_threaded_get_status(path) != ResourceLoader.THREAD_LOAD_LOADED:
 			return false
@@ -154,13 +191,16 @@ func set_enabled(enabled: bool) -> bool:
 		_cache.clear()
 		_pages.clear()
 		_lit_pages.clear()
+		_lit_ready = false
 		return true
 	if not _pages.is_empty():
+		# A preset switch may have asked for the lighting wrappers again.
+		tick()
 		return true
-	if not pages_ready() and pending_count() > 0:
+	if not pages_ready(normal_maps) and pending_count() > 0:
 		# The splash or a prefetch is still decoding: keep the main thread free
 		# and let the caller retry on its next frame.
-		preload_pages()
+		preload_pages(normal_maps)
 		return false
 	return _build_pages()
 
@@ -171,7 +211,7 @@ func set_enabled(enabled: bool) -> bool:
 func _build_pages() -> bool:
 	var sprites = _script(SPRITES_PATH)
 	if sprites == null:
-		preload_pages()
+		preload_pages(normal_maps)
 		return false
 	for path: String in sprites.PAGES:
 		var diffuse: Texture2D = _page(path)
@@ -180,25 +220,61 @@ func _build_pages() -> bool:
 			# from the caller's next frame instead of drawing half the cars.
 			_pages.clear()
 			_lit_pages.clear()
-			preload_pages()
+			_lit_ready = false
+			preload_pages(normal_maps)
 			return false
 		_pages.append(diffuse)
-		var npath := NORMAL_PAGE % (_pages.size() - 1)
-		if ResourceLoader.exists(npath):
-			var ct := CanvasTexture.new()
-			ct.diffuse_texture = diffuse
-			ct.normal_texture = _page(npath)
-			ct.specular_color = Color(0.85, 0.85, 0.85)
-			ct.specular_shininess = 0.55
-			_lit_pages.append(ct)
-		else:
-			_lit_pages.append(null)
 	for key: String in sprites.ENTRIES:
 		var entry: Array = sprites.ENTRIES[key]
 		_cache[key] = {"page": int(entry[0]),
 			"region": Rect2(entry[1], entry[2], entry[3], entry[4]),
 			"w": int(entry[3]), "h": int(entry[4])}
+	# Lighting wrappers may land a frame later; the cars draw unlit until then,
+	# exactly as they do on a preset without normal maps.
+	_build_lit()
 	return true
+
+
+# CanvasTexture pairs each colour page with its normal page so the 2D lights
+# read the baked vehicle normals. Built apart from the colour pages: a preset
+# switch to Low releases them, and switching back needs the atlases again.
+func _build_lit() -> bool:
+	_lit_pages.clear()
+	_lit_ready = false
+	if not normal_maps or _pages.is_empty():
+		_lit_ready = true
+		return true
+	if not pages_ready(true):
+		# Still decoding (a preset switch back to lighting): never block the
+		# frame for a PNG, draw the cars unlit until the atlases land.
+		preload_pages(true)
+		return false
+	for i in range(_pages.size()):
+		var npath := NORMAL_PAGE % i
+		if not ResourceLoader.exists(npath):
+			_lit_pages.append(null)
+			continue
+		var normal: Texture2D = _page(npath)
+		if normal == null:
+			_lit_pages.clear()
+			preload_pages(true)
+			return false
+		var ct := CanvasTexture.new()
+		ct.diffuse_texture = _pages[i]
+		ct.normal_texture = normal
+		ct.specular_color = Color(0.85, 0.85, 0.85)
+		ct.specular_shininess = 0.55
+		_lit_pages.append(ct)
+	_lit_ready = true
+	return true
+
+
+# Called once per frame by Game: finishes a lighting rebuild that had to wait
+# for the normal atlases.
+func tick() -> void:
+	if _lit_ready or _pages.is_empty() or not normal_maps:
+		return
+	_build_lit()
 
 
 func is_enabled() -> bool:

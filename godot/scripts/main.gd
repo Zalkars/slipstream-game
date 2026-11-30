@@ -618,7 +618,7 @@ func _show_settings(from_pause: bool) -> void:
 	Sfx.click()
 	# The car mode can be switched here, so the 3D atlases start decoding now:
 	# switching then takes them instead of freezing the tap for a second.
-	RaceArt.preload_pages()
+	RaceArt.preload_pages(RaceArt.saved_normal_maps())
 	settings_from_pause = from_pause
 	pause_panel.visible = false
 	if not from_pause:
@@ -3035,7 +3035,7 @@ func _set_cars_3d(on: bool) -> void:
 	Sfx.click()
 	if on:
 		# Decode in the background; Game switches as soon as the pages are in.
-		RaceArt.preload_pages()
+		RaceArt.preload_pages(RaceArt.saved_normal_maps())
 	cars_3d = on
 	if game != null:
 		game.use_3d_cars = on
@@ -3721,7 +3721,7 @@ func show_challenges() -> void:
 	_hide_screens()
 	Sfx.click()
 	# Friend duels always drive the baked 3D cars, even with the 2D preference.
-	RaceArt.preload_pages()
+	RaceArt.preload_pages(RaceArt.saved_normal_maps())
 	challenges_panel.visible = true
 	_refresh_challenges_ui()
 

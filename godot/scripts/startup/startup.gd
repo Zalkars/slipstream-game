@@ -67,7 +67,8 @@ func _begin_load() -> void:
 	# 256 MiB of textures resident for as long as it lives.
 	var RaceArt = load("res://scripts/race_art.gd")
 	if RaceArt != null and _wants_3d_at_start():
-		RaceArt.preload_pages()
+		# A preset that does not light the cars never needs the normal atlases.
+		RaceArt.preload_pages(RaceArt.saved_normal_maps())
 	if Sfx.has_method("prewarm_music"):
 		Sfx.prewarm_music()
 	set_process(true)

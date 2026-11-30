@@ -351,6 +351,10 @@ func _ready() -> void:
 	race_art = RACE_ART.new()
 	race_art.name = "RaceArt"
 	add_child(race_art)
+	# The preset decides this before the atlases are asked for. Lighting applies
+	# it at the end of _ready, but a Low session must never decode the six
+	# normal pages, and a request that has started keeps its textures resident.
+	race_art.normal_maps = bool(GfxPresets.params(gfx_level).get("normal_maps", true))
 	race_art.set_enabled(use_3d_cars)
 	_layout()
 	_gen_decor()
@@ -1232,8 +1236,12 @@ func _process(delta: float) -> void:
 # they are ready; also called by tests that drive the simulation without
 # letting this node process.
 func refresh_car_art() -> void:
-	if use_3d_cars and race_art != null and not race_art.is_enabled():
+	if race_art == null:
+		return
+	if use_3d_cars and not race_art.is_enabled():
 		race_art.set_enabled(true)
+	# A preset switch back to lighting finishes once its atlases decode.
+	race_art.tick()
 
 
 func _advance_simulation(dt: float) -> void:
