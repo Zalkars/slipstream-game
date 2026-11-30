@@ -21,8 +21,9 @@ func run() -> void:
 	check_dynamic_resolution()
 	check_preset_application()
 	check_lamp_table()
+	await check_staged_startup()
 	await check_followup_render()
-	print("[gfx] presets, auto benchmark, dynamic resolution, preset application, lamp anchors, drops, beams, surfaces, drawn car geometry: ", "PASS" if failures == 0 else "FAIL (%d)" % failures)
+	print("[gfx] presets, auto benchmark, dynamic resolution, preset application, lamp anchors, drops, beams, surfaces, drawn car geometry, staged startup: ", "PASS" if failures == 0 else "FAIL (%d)" % failures)
 	get_tree().quit(1 if failures else 0)
 
 
@@ -173,6 +174,42 @@ func check_lamp_table() -> void:
 		"Truck beams emerge ahead of the cab silhouette")
 	check(is_equal_approx(float(truck.ind_r[0]), float(truck.tail[0])),
 		"Truck rear indicators use the bumper cluster")
+
+
+# The splash builds the game one render-stack step per frame (Game._start_render_steps)
+# and Main waits for startup_render_ready before it builds the menu. The staged
+# game must stay silent until then and end up with the exact same stack.
+func check_staged_startup() -> void:
+	var game := Game.new()
+	game.use_3d_cars = false
+	game.gfx_level = GfxPresets.LOW
+	game.staged_startup = true
+	add_child(game)
+	check(not game.is_processing(), "A staged game does not simulate while it builds")
+	check(game.render_stack != null and game.render_stack.road_buffer == null, "The first frame of a staged game has the layers only")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check(game.render_stack != null, "The staged build creates the stack")
+	check(game.cars.is_empty(), "The demo traffic does not spawn while the stack is still building")
+	var frames := 0
+	while not game.is_processing() and frames < 120:
+		await get_tree().process_frame
+		frames += 1
+	check(game.is_processing(), "The staged build finishes and enables processing in %d frames" % frames)
+	check(game.lighting_fx != null, "Lights exist after the staged build")
+	check(game.fog_fx != null and game.weather_fx != null and game.contact_fx != null,
+		"Fog, weather and contact systems exist after the staged build")
+	check(game.render_stack.road_buffer != null and game.render_stack.bloom != null,
+		"Render targets exist after the staged build")
+	check(game.render_stack.overlay_layer != null, "The effect overlay exists after the staged build")
+	var spawned := 0
+	while game.cars.is_empty() and spawned < 180:
+		await get_tree().process_frame
+		spawned += 1
+	check(not game.cars.is_empty(), "The demo traffic spawns after the staged build (%d frames)" % spawned)
+	game.queue_free()
+	await get_tree().process_frame
+	await get_tree().process_frame
 
 
 func check_followup_render() -> void:
