@@ -171,10 +171,12 @@ var fps_limit := 60
 # Race car art: true = baked 3D sprites, false = the original painted cars.
 var cars_3d := true
 # --- 0.8.0 graphics quality (render pipeline presets) ---
-# gfx_choice: GfxPresets.AUTO or a fixed level; gfx_auto_level is what the
-# first-launch benchmark resolved Auto to (-1 = not measured yet).
+# gfx_choice: GfxPresets.AUTO or a fixed level; gfx_auto is the saved Auto
+# measurement {level, stamp} — see GfxPresets.auto_stamp. Empty means this
+# session has not measured yet (or the saved result belongs to another build,
+# device, resolution, car mode or FPS target and may not be reused).
 var gfx_choice := GfxPresets.AUTO
-var gfx_auto_level := -1
+var gfx_auto: Dictionary = {}
 var gfx_buttons: Array = []
 var gfx_desc: Label
 
@@ -480,7 +482,12 @@ func _load() -> void:
 		fps_limit = fl if fl in [30, 60, 120] else 60
 		cars_3d = bool(cf.get_value("display", "cars_3d", true))
 		gfx_choice = GfxPresets.level_from_key(str(cf.get_value("display", "gfx", "auto")))
-		gfx_auto_level = int(cf.get_value("display", "gfx_auto_level", -1))
+		var auto = cf.get_value("display", "gfx_auto", {})
+		gfx_auto = auto if auto is Dictionary else {}
+		if not GfxPresets.auto_valid(gfx_auto, _gfx_auto_stamp()):
+			# Measured on another build, device, resolution, car mode or FPS
+			# target: it says nothing about this session, so Auto measures again.
+			gfx_auto = {}
 		tutorial_done = bool(cf.get_value("game", "tutorial_done", false))
 		player_name = ChallengeCodec.sanitize_name(str(cf.get_value("challenge", "player_name", "ГОНЩИК")))
 		daily_date = str(cf.get_value("challenge", "daily_date", ""))
@@ -519,7 +526,7 @@ func _save() -> void:
 	cf.set_value("display", "fps", fps_limit)
 	cf.set_value("display", "cars_3d", cars_3d)
 	cf.set_value("display", "gfx", GfxPresets.key_from_level(gfx_choice))
-	cf.set_value("display", "gfx_auto_level", gfx_auto_level)
+	cf.set_value("display", "gfx_auto", gfx_auto)
 	cf.set_value("game", "tutorial_done", tutorial_done)
 	cf.set_value("challenge", "player_name", player_name)
 	cf.set_value("challenge", "daily_date", daily_date)
@@ -3049,7 +3056,16 @@ func _set_cars_3d(on: bool) -> void:
 func _gfx_effective_level() -> int:
 	if gfx_choice != GfxPresets.AUTO:
 		return gfx_choice
-	return gfx_auto_level if gfx_auto_level >= 0 else GfxPresets.MEDIUM
+	var lv := GfxPresets.auto_level(gfx_auto)
+	return lv if lv != GfxPresets.AUTO else GfxPresets.MEDIUM
+
+
+# The measurement belongs to this GPU, resolution, car mode, FPS target and
+# display: any change makes an old Auto result meaningless.
+func _gfx_auto_stamp() -> String:
+	return GfxPresets.auto_stamp(RenderingServer.get_video_adapter_name(),
+		DisplayServer.window_get_size(), fps_limit, cars_3d,
+		DisplayServer.screen_get_refresh_rate())
 
 
 var gfx_benchmarking := false
@@ -3116,7 +3132,7 @@ func _warmup_render() -> void:
 # it on the live menu: the switch to night rain on HIGH compiled new variants
 # and lifted the frame cap while the player was already looking at the menu.
 func _gfx_startup_benchmark() -> void:
-	if gfx_choice != GfxPresets.AUTO or gfx_auto_level >= 0:
+	if gfx_choice != GfxPresets.AUTO or not gfx_auto.is_empty():
 		return
 	if DisplayServer.get_name() == "headless" or game == null:
 		return
@@ -3127,12 +3143,12 @@ func _gfx_startup_benchmark() -> void:
 	add_child(bench)
 	bench.finished.connect(func(level: int, _ms: float) -> void:
 		gfx_benchmarking = false
-		gfx_auto_level = level
+		gfx_auto = GfxPresets.auto_entry(level, _gfx_auto_stamp())
 		if gfx_choice == GfxPresets.AUTO and game != null:
 			game.set_graphics(level, fps_limit)
 		_save()
 		_update_gfx_settings_ui())
-	bench.start(game)
+	bench.start(game, hud)
 	await bench.finished
 
 
@@ -3140,7 +3156,7 @@ func _gfx_maybe_benchmark() -> void:
 	if _gfx_skip_boot_benchmark:
 		_gfx_skip_boot_benchmark = false
 		return
-	if gfx_choice == GfxPresets.AUTO and (_gfx_benchmark_pending or gfx_auto_level < 0):
+	if gfx_choice == GfxPresets.AUTO and (_gfx_benchmark_pending or gfx_auto.is_empty()):
 		_gfx_run_benchmark(1.5)
 
 
@@ -3179,12 +3195,12 @@ func _gfx_run_benchmark(delay := 0.0) -> void:
 	add_child(bench)
 	bench.finished.connect(func(level: int, _ms: float) -> void:
 		gfx_benchmarking = false
-		gfx_auto_level = level
+		gfx_auto = GfxPresets.auto_entry(level, _gfx_auto_stamp())
 		if gfx_choice == GfxPresets.AUTO and game != null:
 			game.set_graphics(level, fps_limit)
 		_save()
 		_update_gfx_settings_ui())
-	bench.start(game)
+	bench.start(game, hud)
 
 
 func _build_gfx_settings(vb: VBoxContainer) -> void:

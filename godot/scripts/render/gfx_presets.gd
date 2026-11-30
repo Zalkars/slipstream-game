@@ -153,20 +153,52 @@ static func key_from_level(level: int) -> String:
 	return KEYS[clampi(level, LOW, ULTRA)]
 
 
-# The Auto benchmark renders the night-rain scene on HIGH with vsync and the
-# frame cap disabled, then maps the average frame time to a preset. Medium
-# costs roughly 60% of High and Low about 35%, so the thresholds leave each
-# chosen preset ~20% headroom under a 16.7 ms (60 FPS) budget.
+# --- frame budget -----------------------------------------------------------
+# Relative cost of each preset against HIGH's night-rain measurement: Medium
+# runs at about 60% of High, Low at 35%, Ultra at 128%. A level is only chosen
+# when its estimated frame time fits the player's budget with headroom, because
+# a preset that lands right at the budget has nothing left for a road event, a
+# smoke burst or a phone that got warm.
+const COST := [0.35, 0.60, 1.00, 1.28]
+const AUTO_HEADROOM := 0.80
+# Bumped when the renderer changes enough that an old Auto measurement is not
+# comparable any more (shader set, effect list, atlas format).
+const AUTO_STAMP_VERSION := 2
+
+
+# Budget of the frame the player asked for: 16.7 ms at 60 FPS, 8.33 at 120.
+static func budget_ms(target_fps: int) -> float:
+	return 1000.0 / float(clampi(target_fps, 10, 240))
+
+
+# Auto choice from the HIGH measurement. p95 is scored, not the mean: a scene
+# that averages 12 ms but spikes to 25 drops frames anyway.
+static func pick_for_budget(p95_ms: float, target_fps: int, tier: int, vsync_bound: bool) -> int:
+	if p95_ms <= 0.0:
+		# No usable measurement: the GPU hint alone, Medium when it is unknown.
+		return clampi(tier, LOW, HIGH) if tier >= 0 else MEDIUM
+	var budget := budget_ms(target_fps) * AUTO_HEADROOM
+	var bench := LOW
+	for lv in range(ULTRA, LOW - 1, -1):
+		if p95_ms * float(COST[lv]) / float(COST[HIGH]) <= budget:
+			bench = lv
+			break
+	if tier < 0:
+		# Vsync-bound frames sat at the refresh interval, so the scene is proven
+		# to hold that rate on HIGH: the headroom rule must not hide it, or a
+		# flagship pinned at 60 Hz would be scored as "16.7 ms = Medium".
+		if vsync_bound and p95_ms <= budget_ms(target_fps) * 1.05:
+			return maxi(bench, HIGH)
+		return bench
+	if vsync_bound:
+		return maxi(maxi(bench, tier), HIGH)
+	return maxi(bench, tier - 1)
+
+
+# The 60 FPS mapping of the first 0.8.0 build, kept for the tests and for any
+# caller that has no frame target at hand.
 static func pick_from_benchmark(avg_ms: float) -> int:
-	if avg_ms <= 0.0:
-		return MEDIUM
-	if avg_ms < 8.5:
-		return ULTRA
-	if avg_ms < 13.5:
-		return HIGH
-	if avg_ms < 22.0:
-		return MEDIUM
-	return LOW
+	return pick_for_budget(avg_ms, 60, -1, false)
 
 
 # GPU / device tier from RenderingServer.get_video_adapter_name(): a floor for
@@ -213,21 +245,32 @@ static func _first_number(s: String) -> int:
 	return int(digits) if digits != "" else 0
 
 
-# Auto choice from the benchmark and the GPU tier.
-# vsync_bound: the measured frames never got faster than the display refresh
-# (Android often keeps vsync on whatever we ask), so the time only says "at
-# least this fast" — the GPU tier then decides upward. Otherwise the tier may
-# lift a slow measurement by one step at most (a hot or busy phone), and an
-# unknown GPU leaves the benchmark alone.
-static func pick_auto(median_ms: float, vsync_bound: bool, tier: int) -> int:
-	var bench := pick_from_benchmark(median_ms)
-	if tier < 0:
-		if vsync_bound and median_ms > 0.0 and median_ms <= 17.5:
-			return maxi(bench, HIGH)
-		return bench
-	if vsync_bound:
-		return maxi(maxi(bench, tier), HIGH)
-	return maxi(bench, tier - 1)
+# --- saved Auto result ------------------------------------------------------
+# An Auto level is only trusted for the session it was measured in. The stamp
+# covers the renderer version, the GPU, the resolution, the frame target, the
+# car mode and the display refresh, so a new build, a rotated phone or a
+# changed FPS setting re-measures instead of reusing a stale number.
+static func auto_stamp(device: String, size: Vector2i, target_fps: int, cars_3d: bool, refresh_hz: float) -> String:
+	return "v%d|%s|%dx%d|%d|%s|%d" % [AUTO_STAMP_VERSION, device, size.x, size.y,
+		clampi(target_fps, 10, 240), "3d" if cars_3d else "2d", int(round(refresh_hz))]
+
+
+static func auto_entry(level: int, stamp: String) -> Dictionary:
+	return {"level": clampi(level, LOW, ULTRA), "stamp": stamp}
+
+
+static func auto_valid(entry: Dictionary, stamp: String) -> bool:
+	if entry.is_empty():
+		return false
+	if auto_level(entry) == AUTO:
+		return false
+	return str(entry.get("stamp", "")) == stamp
+
+
+# Stored level, or AUTO when the entry holds nothing usable.
+static func auto_level(entry: Dictionary) -> int:
+	var lv := int(entry.get("level", -1))
+	return lv if lv >= LOW and lv <= ULTRA else AUTO
 
 
 # Dynamic resolution for post-effect buffers. Pure state machine so it can be

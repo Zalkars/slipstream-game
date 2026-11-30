@@ -16,6 +16,7 @@ func _ready() -> void:
 func run() -> void:
 	check_preset_table()
 	check_benchmark_mapping()
+	check_auto_budget()
 	check_dynamic_resolution()
 	check_preset_application()
 	check_lamp_table()
@@ -54,6 +55,48 @@ func check_benchmark_mapping() -> void:
 	check(GfxPresets.pick_from_benchmark(18.0) == GfxPresets.MEDIUM, "18 ms -> Medium")
 	check(GfxPresets.pick_from_benchmark(30.0) == GfxPresets.LOW, "Slow device -> Low")
 	check(GfxPresets.pick_from_benchmark(0.0) == GfxPresets.MEDIUM, "No measurement -> Medium")
+
+
+# O06: Auto scores the player's frame budget (p95 with headroom), not a fixed
+# 60 FPS average, and a saved result is only reused for the same context.
+func check_auto_budget() -> void:
+	check(absf(GfxPresets.budget_ms(120) - 8.333) < 0.01, "120 FPS budget is 8.33 ms")
+	check(GfxPresets.pick_for_budget(11.0, 60, -1, false) == GfxPresets.HIGH, "11 ms fits 60 FPS on High")
+	check(GfxPresets.pick_for_budget(11.0, 120, -1, false) == GfxPresets.MEDIUM, "11 ms does not fit 120 FPS on High")
+	check(GfxPresets.pick_for_budget(7.0, 120, -1, false) == GfxPresets.MEDIUM, "7 ms fits a 120 FPS budget on Medium only")
+	check(GfxPresets.pick_for_budget(16.0, 60, -1, false) == GfxPresets.MEDIUM, "A frame at the limit leaves no headroom for High")
+	check(GfxPresets.pick_for_budget(0.0, 60, GfxPresets.ULTRA, false) == GfxPresets.HIGH, "No measurement: one step under the GPU tier")
+	check(GfxPresets.pick_for_budget(0.0, 60, -1, false) == GfxPresets.MEDIUM, "No measurement and no GPU hint: Medium")
+	# A leading burst of huge frames is the scene switch, not the steady state.
+	var spiky := PackedFloat32Array()
+	for i in range(200):
+		spiky.append(0.25 if i < 12 else 0.006)
+	check(GfxBenchmark.percentile_ms(spiky, 0.95) > 100.0, "p95 of the raw window sees the burst")
+	check(GfxBenchmark.percentile_ms(GfxBenchmark.trim_start(spiky), 0.95) < 10.0, "The burst is trimmed before scoring")
+	# p95 is where a hitch shows up: ten slow frames out of a hundred.
+	var tail := PackedFloat32Array()
+	for i in range(100):
+		tail.append(0.040 if i >= 90 else 0.010)
+	check(GfxBenchmark.percentile_ms(tail, 0.95) > 30.0, "p95 sees ten slow frames in a hundred")
+	check(GfxBenchmark.median_ms(tail) < 12.0, "The median does not")
+	# The confirmation pass ships the level and may step it down once.
+	check(GfxBenchmark.confirm_level(GfxPresets.MEDIUM, 15.0, 60) == GfxPresets.MEDIUM, "A confirmed preset inside the budget stays")
+	check(GfxBenchmark.confirm_level(GfxPresets.MEDIUM, 20.0, 60) == GfxPresets.LOW, "Missing the budget on its own measurement steps one level down")
+	check(GfxBenchmark.confirm_level(GfxPresets.LOW, 40.0, 60) == GfxPresets.LOW, "Low cannot step further down")
+	check(GfxBenchmark.confirm_level(GfxPresets.ULTRA, 9.0, 120) == GfxPresets.HIGH, "120 FPS: 9 ms misses the 8.33 ms budget")
+	# An Auto result is only reused for the context it was measured in.
+	var stamp := GfxPresets.auto_stamp("Adreno (TM) 740", Vector2i(720, 1560), 60, true, 120.0)
+	var entry := GfxPresets.auto_entry(GfxPresets.HIGH, stamp)
+	check(GfxPresets.auto_valid(entry, stamp), "The same context keeps the Auto level")
+	check(GfxPresets.auto_level(entry) == GfxPresets.HIGH, "Stored Auto level is readable")
+	check(not GfxPresets.auto_valid(entry, GfxPresets.auto_stamp("Adreno (TM) 740", Vector2i(720, 1560), 120, true, 120.0)), "Another FPS target re-measures")
+	check(not GfxPresets.auto_valid(entry, GfxPresets.auto_stamp("Mali-G57 MC2", Vector2i(720, 1560), 60, true, 120.0)), "Another GPU re-measures")
+	check(not GfxPresets.auto_valid(entry, GfxPresets.auto_stamp("Adreno (TM) 740", Vector2i(720, 1560), 60, false, 120.0)), "Another car mode re-measures")
+	check(not GfxPresets.auto_valid({}, stamp), "An empty result is not valid")
+	check(not GfxPresets.auto_valid({"level": GfxPresets.HIGH}, stamp), "A result without a stamp is not valid")
+	check(GfxPresets.auto_level({"level": 9}) == GfxPresets.AUTO, "An out-of-range level is not usable")
+	check(GfxBenchmark.budget_fps(120, 60.0) == 60, "A 60 Hz display cannot be scored at 120 FPS")
+	check(GfxBenchmark.budget_fps(120, 0.0) == 120, "An unknown refresh keeps the request")
 
 
 func check_dynamic_resolution() -> void:

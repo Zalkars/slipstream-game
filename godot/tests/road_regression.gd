@@ -508,4 +508,4 @@ func check_auto_preset() -> void:
 		slow.append(0.032)
 	check(int(GfxBenchmark.resolve(slow, 60.0, "Mali-G57 MC2").level) == GfxPresets.LOW, "Slow Mali-G57 -> Low")
 	check(int(GfxBenchmark.resolve(slow, 60.0, "Adreno (TM) 750").level) == GfxPresets.HIGH, "A throttled flagship gets one step under its tier")
-	check(GfxPresets.pick_auto(0.0, false, -1) == GfxPresets.MEDIUM, "No measurement and unknown GPU -> Medium")
+	check(GfxPresets.pick_for_budget(0.0, 60, -1, false) == GfxPresets.MEDIUM, "No measurement and unknown GPU -> Medium")
